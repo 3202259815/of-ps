@@ -67,7 +67,9 @@ def main():
             if evt.wait(interval):
                 return
             try:
-                db.save()
+                inst = db.db
+                if inst is not None and inst._conn is not None and inst._conn.total_changes != db._LAST_TOTAL:
+                    db.save()
             except Exception:
                 logging.getLogger(__name__).exception("autosave failed")
 

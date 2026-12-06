@@ -36,6 +36,7 @@ from utils.db_schema import SCHEMA
 from utils.res_loader import res
 
 logger = logging.getLogger(__name__)
+_LAST_TOTAL = -1  # sqlite total_changes of last successful commit
 
 conn = None
 db = None
@@ -326,15 +327,24 @@ class db_warp:
                 affected += current.rowcount
             return db_result(result, affected)
 
-    def save(self):
-        """仅由显式save或退出调用，先独占全部玩家，再锁库保存。"""
+    def save(self, force=False):
+        """只有存在未提交变更时才 commit；force=True 时无条件提交。"""
+        global _LAST_TOTAL
         with _player_locks.all(), self._rw_lock:
             if self._conn is None:
-                return
+                return False
+            changed = False
             try:
-                self._conn.commit()
+                total = self._conn.total_changes
+                if force or total != _LAST_TOTAL:
+                    self._conn.commit()
+                    _LAST_TOTAL = self._conn.total_changes
+                    changed = True
             except Exception:
                 logging.getLogger(__name__).exception("commit failed")
+                return False
+            if not changed:
+                return False
             if self._in_memory:
                 disk = sqlite3.connect(self._db_path, check_same_thread=False)
                 self._conn.backup(disk)

@@ -50,12 +50,7 @@ class Handler(PacketHandler):
         result.is_success = False
         level = _life_level(session.player_id)
         conditions = life_achieve.proficiency_conditions(result.life_type, level)
-        previous = {
-            entry["achieve_condition_i_d"]: achieve_track.progress(
-                session.player_id, entry["achieve_condition_i_d"]
-            )
-            for entry in conditions
-        }
+        previous = life_achieve.proficiency_snapshot(session.player_id, conditions)
 
         # 查配方
         recipe = None

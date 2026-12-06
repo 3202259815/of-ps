@@ -15,28 +15,20 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils.res_loader import res
 from utils import item_mgr as items_util
-from utils import achieve_track
+from utils import achieve_track, life_skill_store
 
 # 成就: 学习生活技能类型映射已移入 achieve_track(事件 learn_life_skill)
 
 
 def _skill_cfg(life_type, skill_id):
-    """返回 (逐级条目 tuple, 生活等级需求键, 材料键); 表/技能缺失返回 (None, ...)"""
-    m = Config.LIFE_SKILL_LEVEL_UP_SKILL_TABLES.get(life_type)
-    if not m:
-        return None, None, None
-    fname, tname, items_key, lv_key, need_key = m
-    for e in res.get(fname, {}).get(tname, {}).get("datas") or ():
-        if e.get("i_d") == skill_id:
-            return e.get(items_key, ()), lv_key, need_key
-    return (), lv_key, need_key
+    """返回 (逐级条目 tuple, 生活等级需求键, 材料键); 表/技能缺失返回空条目。"""
+    return life_skill_store.skill_config(life_type, skill_id)
 
 
 def _life_level(player_id, life_type):
     life_blob = db.get_life(player_id, life_type)
-    if life_blob:
+    if isinstance(life_blob, (bytes, bytearray)) and life_blob:
         info = LifeBaseInfo()
         info.ParseFromString(life_blob)
         return max(info.level, 1)
@@ -57,6 +49,10 @@ class Handler(PacketHandler):
 
         def fail(code):
             rsp.status = code
+            rsp.life_skills.life_type = req.life_type
+            life_skill_store.fill_skills(
+                session.player_id, req.life_type, rsp.life_skills.life_skill_info
+            )
             session.send(MsgId.LifeSkillLevelUpRsp, rsp, packet_id)  # 1393,1394
             return
 
@@ -85,7 +81,7 @@ class Handler(PacketHandler):
                 session.send(MsgId.PackNotice, pack, 0)
                 start_time = now - previous.get("need_time", 0)
                 db.set_life_skill(session.player_id, req.life_type, req.skill_id, lv, start_time)
-            self._send_skill(session, req, rsp, packet_id, lv, start_time)
+            self._send_skill(session, req, rsp, packet_id)
             return
         if previous is not None and start_time and now < start_time + previous.get("need_time", 0):
             fail(StatusCode.StatusCode_SkillAlreadyStudy)
@@ -121,11 +117,13 @@ class Handler(PacketHandler):
         db.set_life_skill(session.player_id, req.life_type, req.skill_id, lv, now)
 
         achieve_track.report(session, "learn_life_skill", life_type=req.life_type)
-        self._send_skill(session, req, rsp, packet_id, lv, now)
+        self._send_skill(session, req, rsp, packet_id)
 
-    def _send_skill(self, session, req, rsp, packet_id, level, start_time):
+    def _send_skill(self, session, req, rsp, packet_id):
         rsp.life_skills.life_type = req.life_type
-        rsp.life_skills.life_skill_info.add(skill_id=req.skill_id, lv=level, start_study_time=start_time)
+        life_skill_store.fill_skills(
+            session.player_id, req.life_type, rsp.life_skills.life_skill_info
+        )
         session.send(MsgId.LifeSkillLevelUpRsp, rsp, packet_id)
         notice = LifeSkillLevelUpNotice(status=StatusCode.StatusCode_OK)
         notice.life_skills.add().CopyFrom(rsp.life_skills)

@@ -126,12 +126,7 @@ class Handler(PacketHandler):
             conditions = life_achieve.proficiency_conditions(
                 LifeType.LIFE_TYPE_Cooking, _life_level(session.player_id)
             )
-            previous = {
-                entry["achieve_condition_i_d"]: achieve_track.progress(
-                    session.player_id, entry["achieve_condition_i_d"]
-                )
-                for entry in conditions
-            }
+            previous = life_achieve.proficiency_snapshot(session.player_id, conditions)
             achieve_track.report(
                 session,
                 "cook",

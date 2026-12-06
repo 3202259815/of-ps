@@ -403,6 +403,7 @@ class Config:
         LifeType.LIFE_TYPE_Fishing: ("Fishing", "fishing_level", "up_level_need_item"),
         LifeType.LIFE_TYPE_Making: ("Make", "make_level", "need_item"),
         LifeType.LIFE_TYPE_Handicraft: ("Handicraft", "handicraft_level", "need_item"),
+        LifeType.LIFE_TYPE_Sewing: ("Spin", "spin_level", "need_item"),
         LifeType.LIFE_TYPE_Gathering: ("LifeGather", "life_gather", "need_item"),
     }
     # 生活技能表: life_type → (文件, 子表, 条目键, 等级键, 材料键)
@@ -434,6 +435,13 @@ class Config:
             "handicraft_spell_items",
             "need_handicraft_level",
             "handicraft_need_item",
+        ),
+        5: (
+            "Spin",
+            "spin_spell",
+            "spin_spell_items",
+            "need_spin_level",
+            "spin_need_item",
         ),
         6: (
             "LifeGather",

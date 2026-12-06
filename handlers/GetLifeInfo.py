@@ -13,6 +13,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
+from utils import life_skill_store
 from utils.res_loader import res
 from handlers.GetLifeAchieve import _life_conditions
 
@@ -29,6 +30,9 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
 
         rsp.life_skill.life_type = req.life_type
+        life_skill_store.fill_skills(
+            session.player_id, req.life_type, rsp.life_skill.life_skill_info
+        )
         # 生活成就进度:
         # 等级表条件成就 + 道具成就族的 **真实 achieve 计数**, 零计数不下发
         rsp.life_achieve.life_type = req.life_type

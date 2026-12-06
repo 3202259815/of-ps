@@ -15,6 +15,7 @@ import utils.db as db
 from utils.res_loader import res
 from utils import achieve_track
 from utils import collection_state, item_mgr
+from utils.reward_resolver import resolve_reward
 
 """
 # 图鉴收集 1741 1742(官方抓包 pack0/pack1 实锤)
@@ -83,16 +84,22 @@ class Handler(PacketHandler):
         # 成就计数: 按 collection 子类归因到当前世界(见 utils/achieve_track)
         # 未具名类型(8/9/11)不计成就子类, 但同样推进场景探索度
         with achieve_track.batch(session):
-            for item_t in res["Item"]["item"]["datas"]:
-                if item_t.get("i_d") == req.item_id:
-                    item_mgr.grant_items(
-                        session.player_id,
-                        [(item_t["i_d"], 1)],
-                        rsp_items=rsp.items,
-                        pack_notice=rsp1,
-                        session=session,
-                    )
-                    break
+            # 点位 ID 只写收藏状态，不能作为获得物品发回客户端。
+            rewards = ()
+            if collection_type == 8:
+                rewards = Config.COLLECTING_CRYSTAL_REWARDS
+            elif collection_type == 9:
+                source = next(
+                    (row for row in res["CollectionItem"]["collect_item_photo_item"]["datas"]
+                     if row["i_d"] == req.item_id), None,
+                )
+                if source is not None:
+                    level = db.get_players_info(session.player_id, "level")
+                    rewards = resolve_reward(source.get("reward_i_d"), level[0] if level else 0)
+            item_mgr.grant_items(
+                session.player_id, rewards, rsp_items=rsp.items,
+                pack_notice=rsp1, session=session,
+            )
             sub = Config.COLL_TYPE_TO_SUB.get(collection_type)
             if sub:
                 achieve_track.collection(session, sub, coll_type=collection_type)

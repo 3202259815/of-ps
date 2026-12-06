@@ -9,9 +9,8 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils.res_loader import res
 from utils.reward_resolver import resolve_reward
-from utils import item_mgr
+from utils import item_mgr, archaeology
 
 """
 # 领取考古成就奖励 4527 4528
@@ -24,15 +23,8 @@ from utils import item_mgr
 
 def get_achieve_reward_id(achieve_id):
     """按 achieve_i_d 查 ArchaeologyAchieve.json 的 reward_i_d"""
-    for e in (
-        res.get("ArchaeologyAchieve", {})
-        .get("archaeology_achieve", {})
-        .get("datas", ())
-    ):
-        for it in e.get("items", ()):
-            if it.get("achieve_i_d") == achieve_id:
-                return it.get("reward_i_d", 0)
-    return 0
+    config = archaeology.achieve_config(achieve_id)
+    return config[1] if config is not None else 0
 
 
 @packet_handler(MsgId.GetTreasureAchieveRewardReq)
@@ -43,15 +35,19 @@ class Handler(PacketHandler):
 
         rsp = GetTreasureAchieveRewardRsp()
 
-        reward_id = get_achieve_reward_id(req.achieve_id)
-        if not reward_id:
+        config = archaeology.achieve_config(req.achieve_id)
+        if config is None:
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(MsgId.GetTreasureAchieveRewardRsp, rsp, packet_id)  # 4527,4528
             return
 
-        # 原子去重(claimed_rewards 表持久化)
-        if not db.try_claim(session.player_id, "treasure_achieve", req.achieve_id):
+        kind, reward_id, required = config
+        if str(req.achieve_id) in db.get_claimed(session.player_id, "treasure_achieve"):
             rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
+        elif req.archaeology_type != kind:
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+        elif len(archaeology.collected_ids(session.player_id).get(kind, ())) < required:
+            rsp.status = StatusCode.StatusCode_FAIL
         else:
             rsp.status = StatusCode.StatusCode_OK
 
@@ -66,19 +62,18 @@ class Handler(PacketHandler):
             session.send(MsgId.GetTreasureAchieveRewardRsp, rsp, packet_id)  # 4527,4528
             return
 
-        pack = PackNotice()
-        pack.status = StatusCode.StatusCode_OK
-        # 校验完成进度: 对应奖励池需有挖掘记录(kv ns=archaeology, 由 TreasureDig 写入)
-        dig_count = int(
-            db.get_archaeology_count(session.player_id, int(str(reward_id))) or 0
-        )
-        if dig_count <= 0:
-            rsp.status = StatusCode.StatusCode_FAIL
-            db.rollback_claim(session.player_id, "treasure_achieve", req.achieve_id)
-            session.send(MsgId.GetTreasureAchieveRewardRsp, rsp, packet_id)  # 4527,4528
-            return
         player_level = db.get_players_info(session.player_id, "level")[0]
         items = resolve_reward(reward_id, player_level)
+        if not items:
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.GetTreasureAchieveRewardRsp, rsp, packet_id)
+            return
+        if not db.try_claim(session.player_id, "treasure_achieve", req.achieve_id):
+            rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
+            session.send(MsgId.GetTreasureAchieveRewardRsp, rsp, packet_id)
+            return
+        rsp.rewarded_achieve_ids.append(req.achieve_id)
+        pack = PackNotice(status=StatusCode.StatusCode_OK)
         item_mgr.grant_items(
             session.player_id,
             items,

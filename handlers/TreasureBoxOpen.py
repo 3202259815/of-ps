@@ -146,7 +146,8 @@ class Handler(PacketHandler):
                 box_items = make_treasure_box_item(
                     session.player_id,
                     db.get_players_info(session.player_id, "world_level")[0],
-                    scene_id=getattr(session, "scene_id", None),
+                    # 动态任务/挑战箱有独立奖励；场景类型只限制静态普通箱。
+                    scene_id=None if is_dynamic else getattr(session, "scene_id", None),
                     box_id=cfg_id,
                     team=active_team(session.player_id, session),
                     random_coins=refreshable and not is_dungeon,

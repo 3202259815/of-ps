@@ -10,16 +10,8 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils.res_loader import res
-
-
-def _reward_pool_of(achieve_id):
-    """ArchaeologyAchieve: achieve_i_d -> reward_i_d(Reward.reward_pool)"""
-    for entry in res["ArchaeologyAchieve"]["archaeology_achieve"]["datas"]:
-        for it in entry.get("items", ()):
-            if it.get("achieve_i_d") == achieve_id:
-                return it.get("reward_i_d")
-    return None
+from utils import archaeology
+from utils.res_loader import table_rows
 
 
 """
@@ -33,12 +25,7 @@ def _reward_pool_of(achieve_id):
 
 def _rewarded_illustration_ids(player_id, archaeology_type):
     """从 claimed_rewards 表读取该图鉴类型下已领取的 entry_id"""
-    prefix = f"{archaeology_type}:"
-    return sorted(
-        int(k[len(prefix) :])
-        for k in db.get_claimed(player_id, "treasure_illustration")
-        if k.startswith(prefix)
-    )
+    return archaeology.rewarded_ids(player_id, archaeology_type)
 
 
 @packet_handler(MsgId.TreasureIllustrationInfoReq)
@@ -76,26 +63,21 @@ class Handler(PacketHandler):
         rewarded_achieves = set(
             int(k) for k in db.get_claimed(session.player_id, "treasure_achieve")
         )
-        _named = {
-            1: EArchaeologyType.EArchaeologyType_TreasureMap,
-            2: EArchaeologyType.EArchaeologyType_Shovel,
-            3: EArchaeologyType.EArchaeologyType_Furniture,
-            4: EArchaeologyType.EArchaeologyType_Utensil,
-        }
         by_type = {}
-        for e in (
-            res.get("ArchaeologyAchieve", {})
-            .get("archaeology_achieve", {})
-            .get("datas", ())
-        ):
-            for it in e.get("items", ()):
+        collected = archaeology.collected_ids(session.player_id)
+        for e in table_rows("ArchaeologyAchieve", "archaeology_achieve"):
+            if not isinstance(e, dict):
+                continue
+            entries = e.get("items")
+            if not isinstance(entries, (list, tuple)):
+                continue
+            for it in entries:
+                if not isinstance(it, dict):
+                    continue
                 aid = it.get("achieve_i_d")
                 if not aid:
                     continue
-                if aid % 100 == 1:
-                    a_type = _named.get((aid // 100) % 10, 0)
-                else:
-                    a_type = 0
+                a_type = e.get("new_archaeology_type", 0)
                 by_type.setdefault(a_type, []).append(aid)
         for a_type in Config.TREASURE_ILLUSTRATION_INFO_ALL_TYPES:
             ta = rsp.achieves.add()
@@ -103,13 +85,7 @@ class Handler(PacketHandler):
             for achieve_id in by_type.get(a_type, ()):
                 a = ta.treasure_achieve_.add()
                 a.achieve_id = achieve_id
-                # 进度: 该成就对应奖励池的累计挖掘次数(kv ns=archaeology)
-                reward_pool = _reward_pool_of(achieve_id)
-                if reward_pool:
-                    a.count = (
-                        db.get_archaeology_count(session.player_id, int(str(reward_pool)))
-                        or 0
-                    )
+                a.count = len(collected.get(a_type, ()))
                 if achieve_id in rewarded_achieves:
                     ta.rewarded_treasure_achieve_id_lst.append(achieve_id)
 

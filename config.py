@@ -180,9 +180,9 @@ class Config:
     # 临时背包基础格子数；星云树增加固定格子后再应用宠物百分比。
     TEMP_PACK_BASE_MAX = 30
     # 物品实例对应的 protobuf 字段名。
-    ITEM_MGR_INSTANCE_FIELDS = ("weapon", "poster", "armor", "pet", "furniture")
+    ITEM_MGR_INSTANCE_FIELDS = ("weapon", "poster", "armor", "pet", "furniture", "treasure")
     # 按实例管理的物品标签。
-    ITEM_MGR_INSTANCE_TAGS = (2, 3, 5, 56, 34)
+    ITEM_MGR_INSTANCE_TAGS = (2, 3, 5, 56, 53)
     # 角色卡物品标签。
     ITEM_MGR_CARD_TAG = 7
     # 星石不足时按1:1消耗菱石补齐，优先使用星石。
@@ -495,7 +495,8 @@ class Config:
 
     # 收集、图鉴与考古
     # 收集时即完成领奖(自动到账型)的图鉴类型
-    COLLECTING_AUTO_REWARD_TYPES = (5, 8, 9)
+    COLLECTING_AUTO_REWARD_TYPES = (8, 9)
+    COLLECTING_CRYSTAL_REWARDS = ((103, 1),)
     # 图鉴类型到带 reward_i_d 分表的映射。
     COLLECTION_REWARD_SHEETS = {
         1: "collection_item_file",

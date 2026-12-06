@@ -12,7 +12,7 @@ from proto.net_pb2 import (
 from server import scene_data as _sd
 from server import furniture_state
 import utils.db as db
-from utils import achieve_track
+from utils import achieve_track, furniture_inventory
 from utils.res_loader import res
 
 """
@@ -31,6 +31,19 @@ class Handler(PacketHandler):
     def _place(self, session, req, packet_id):
         rsp = PlaceFurnitureRsp()
         rsp.status = StatusCode.StatusCode_OK
+        pending = getattr(session, "pending_furniture", None)
+        if not req.furniture_id:
+            if (pending and pending[:3]
+                    == (session.scene_id, session.channel_id, req.furniture_item_id)
+                    and pending[3]):
+                req.furniture_id = pending[3]
+            else:
+                holding = session.scene_player.status
+                req.furniture_id = (
+                    holding.value1 if holding.id == 7001
+                    and holding.value2 == req.furniture_item_id and holding.value1 > 0
+                    else db.get_instance_id(session.player_id)
+                )
 
         # 家具道具必须已拥有并消耗一件(tag=Furniture)
         item_blob = db.get_item_detail(session.player_id, req.furniture_item_id)
@@ -52,10 +65,12 @@ class Handler(PacketHandler):
             rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
             session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
             return
-        moving = (
-            furniture_state.tracked_item(session, req.furniture_id)
-            == req.furniture_item_id
-        )
+        current = furniture_state.get_details(session, req.furniture_id)
+        if current is not None and current.furniture_item_id != req.furniture_item_id:
+            rsp.status = StatusCode.StatusCode_BAD_REQ
+            session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
+            return
+        moving = current is not None
         if not moving and _fd.main_item.base_item.num < 1:
             rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
             session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
@@ -112,10 +127,17 @@ class Handler(PacketHandler):
             furniture_state.untrack(
                 session, session.scene_id, session.channel_id, req.furniture_id
             )
+        session.pending_furniture = (
+            session.scene_id, session.channel_id, req.furniture_item_id, 0,
+        )
+        holding = session.scene_player.status
+        if holding.id == 7001 and holding.value1 == req.furniture_id:
+            session.scene_player.ClearField("status")
 
         session.send(MsgId.PlaceFurnitureRsp, rsp, packet_id)
         if rsp1.items:
             session.send(MsgId.PackNotice, rsp1, 0)
+            furniture_inventory.notify(session.player_id, rsp1.items, session)
 
         # 场景广播: 家具更新(同场景频道玩家)
 

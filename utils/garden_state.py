@@ -219,8 +219,15 @@ def set_scheme_name(player_id, scheme_id, name):
 
 
 def get_scheme_names(player_id):
-    """返回 {scheme_id: name}"""
-    return db.get_scheme_names(player_id)
+    """返回 {scheme_id: name}，补齐客户端用于选择保存目标的三个默认槽位。"""
+    with db.player_scope(player_id):
+        names = db.get_scheme_names(player_id)
+        for scheme_id in (1, 2, 3,4,5,6,7):
+            if scheme_id not in names:
+                name = f"预设{scheme_id}"
+                db.set_scheme_name(player_id, scheme_id, name)
+                names[scheme_id] = name
+        return dict(sorted(names.items()))
 
 
 # ---------------- 花园开关/密码 ----------------

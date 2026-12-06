@@ -33,18 +33,22 @@ class Handler(PacketHandler):
             return
 
         player_id = db.get_player_id(user_id)
+        previous_session = None
+        # 只在维护列表时持锁；家具回收会广播并再次读取会话列表。
         with lock_session:
             for i in session_list:
-                if i.player_id == player_id:
-                    rsp1 = PlayerOfflineRsp()
-                    rsp1.status = StatusCode.StatusCode_OK
-                    rsp1.reason = PlayerOfflineReason.PlayerOfflineReason_ANOTHER_LOGIN
-                    if i.running == True and i.logged_in == True:
-                        i.send(MsgId.PlayerOfflineRsp, rsp1, 0)
-                        furniture_state.reclaim(i)
-                        i.running = False
-                        session_list.remove(i)
-                        break
+                if i.player_id == player_id and i.running and i.logged_in:
+                    previous_session = i
+                    session_list.remove(i)
+                    break
+
+        if previous_session is not None:
+            rsp1 = PlayerOfflineRsp()
+            rsp1.status = StatusCode.StatusCode_OK
+            rsp1.reason = PlayerOfflineReason.PlayerOfflineReason_ANOTHER_LOGIN
+            previous_session.send(MsgId.PlayerOfflineRsp, rsp1, 0)
+            furniture_state.reclaim(previous_session)
+            previous_session.running = False
 
         session.verified = True
         session.player_id = player_id

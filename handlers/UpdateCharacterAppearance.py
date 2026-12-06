@@ -14,15 +14,16 @@ from proto.net_pb2 import (
     StatusCode,
 )
 import utils.db as db
-from utils import achieve_track
-from utils.res_loader import res
+from utils import achieve_track, character_tools
+from utils.res_loader import find_row, res
 from server.scene_data import up_scene_action
+from utils.pb_create import update_scene_vehicle
 
 logger = logging.getLogger(__name__)
 
 
 """
-# 角色外观更新 2619 2620(本人通知 2630)
+# 角色外观更新 1671 1672(本人通知 1674)
 # - umbrella/badge 等字段按请求非默认值覆盖
 # - 校验: 角色已拥有 / 雨伞在 Umbrella.umbrella 配置内
 # - 场景外观通过携带 player_id 的 ServerSceneSyncDataNotice 同步
@@ -65,6 +66,20 @@ class Handler(PacketHandler):
 
         character = Character()
         character.ParseFromString(chars[0])
+        tools = {}
+        if req.HasField("appearance"):
+            for kind, field in character_tools.TOOL_APPEARANCE_FIELDS.items():
+                value = getattr(req.appearance, field)
+                if not value:
+                    continue
+                tool = character_tools.find_tool(session.player_id, value)
+                row = find_row("Weapon", "weapon", tool.weapon_id) if tool else None
+                if row is None or row.get("new_weapon_type") != kind:
+                    rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
+                    session.send(MsgId.UpdateCharacterAppearanceRsp, rsp, packet_id)
+                    return
+                setattr(req.appearance, field, tool.instance_id)
+                tools[kind] = tool
 
         # 请求和通知均为槽位增量；完整外观只保存在角色及场景状态中。
         changed = CharacterAppearance()
@@ -82,9 +97,31 @@ class Handler(PacketHandler):
                     )
                     setattr(changed, field_name, value)
 
+        # 即使服务端槽位已是目标值，也回传选择结果供客户端恢复本地状态。
+        rsp.appearance.CopyFrom(req.appearance)
+        if req.appearance.shovel_instance_id:
+            # 客户端漏掉 shovel 的刷新检查，且每个旧槽位都会单独发出
+            # 刷新/成功提示。请求未携带旧槽位时只补一个已有值，避免重复提示。
+            refresh_fields = [
+                field for field in Config.UPDATE_CHARACTER_APPEARANCE_FIELDS
+                if field != "shovel_instance_id"
+            ]
+            if not any(getattr(rsp.appearance, field) for field in refresh_fields):
+                # 优先雨伞，避免徽章还会触发额外的队长徽章刷新。
+                for field in ("umbrella_id", *refresh_fields):
+                    value = getattr(character.character_appearance, field)
+                    if value:
+                        setattr(rsp.appearance, field, value)
+                        break
         if not changed.ListFields():
             session.send(MsgId.UpdateCharacterAppearanceRsp, rsp, packet_id)
             return
+
+        active_id = character_tools.scene_tool_id(session.player_id, character.gather_weapon)
+        active = find_row("Weapon", "weapon", active_id) if active_id else None
+        replacement = tools.get(active.get("new_weapon_type")) if active else None
+        if replacement is not None:
+            character.gather_weapon = replacement.instance_id
 
         db.set_character(session.player_id, char_id, character.SerializeToString())
 
@@ -105,7 +142,6 @@ class Handler(PacketHandler):
             )
             session.badge_id = req.appearance.badge
 
-        rsp.appearance.CopyFrom(changed)
         session.send(MsgId.UpdateCharacterAppearanceRsp, rsp, packet_id)
 
         # CharacterAppearanceUpdateNotice 会修改客户端的所有角色；
@@ -121,6 +157,7 @@ class Handler(PacketHandler):
             return
         for member in scene_characters:
             member.character_appearance.CopyFrom(character.character_appearance)
+            member.gather_weapon = character_tools.scene_tool_id(session.player_id, character.gather_weapon)
         notice = ServerSceneSyncDataNotice(status=StatusCode.StatusCode_OK)
         entry = notice.data.add(player_id=session.player_id)
         change = entry.server_data.add(
@@ -132,4 +169,9 @@ class Handler(PacketHandler):
                 member = getattr(change.player.team, slot)
                 member.char_id = char_id
                 member.character_appearance.CopyFrom(changed)
+        if replacement is not None:
+            # UPDATE_APPEARANCE 只刷新装扮槽位；手持工具模型由 UPDATE_EQUIP 更新。
+            update_scene_vehicle(session)
+            equip = entry.server_data.add(action_type=SceneActionType.SceneActionType_UPDATE_EQUIP)
+            equip.player.CopyFrom(session.scene_player)
         up_scene_action(session.scene_id, session.channel_id, notice)

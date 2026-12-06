@@ -31,8 +31,9 @@ from config import Config
 from utils.res_loader import res
 from utils.pb_create import make_SceneDataNotice, make_ScenePlayer, make_Quest
 from utils import quest_track, event_quests, drop_rates, part_time_quests, character_birthday
-from utils import player_ability, player_effects
+from utils import character_achievement, character_tools, character_shards, player_ability, player_effects, stamina
 from utils import action_unlock, activity_state, chat_expression, global_buff, flag_state, abyss_rank
+from utils import furniture_capacity, furniture_inventory
 from network.remote_link import sync_player
 import server.notice_sync as notice_sync
 from server.scene_data import up_scene_action
@@ -80,12 +81,15 @@ class Handler(PacketHandler):
         rsp.head = session.avatar_id
         session.player_name = rsp.player_name
         logger.info(f"Player login: {session.player_name}({session.player_id})")
-        make_ScenePlayer(session)
-        sync_player(session)
-
         for chr in db.get_characters(player_id):
             character = rsp.characters.add()
             character.ParseFromString(chr)
+            character_achievement.restore_rewards(player_id, character)
+            character_tools.restore_shovel(player_id, character)
+            character_shards.convert_fragments(player_id, character)
+
+        make_ScenePlayer(session)
+        sync_player(session)
 
         rsp.scene_id = session.scene_id
         rsp.channel_id = session.channel_id
@@ -142,6 +146,8 @@ class Handler(PacketHandler):
         rsp.channel_label = player_id
         rsp.month_card_over_due_time = db.get_month_card_over_due_time(player_id)
         rsp.garden_likes_num, _, _, _, _ = db.get_garden_info(player_id)
+        rsp.furniture_item_info.extend(furniture_inventory.inventory(player_id))
+        rsp.total_guarantee_dye_num = db.get_dye_guarantee(player_id)
         rsp.month_card_reward_days = db.get_month_card_reward_days(player_id)
         if daily_tasks:
             rsp.daily_task.tasks.update(daily_tasks)
@@ -157,41 +163,9 @@ class Handler(PacketHandler):
              for condition in quest.conditions],
         )
 
-        # 计算体力和精力的回复
-        # last_login_time 统一使用毫秒时间戳。
+        # 在线、离线均使用独立持久化时钟；重复登录不丢失不足一点的恢复时间。
         now_ms = int(time.time() * 1000)
-        elapsed_ms = max(0, now_ms - llt)
-        level_row = next(
-            (
-                row
-                for row in res["Level"]["player_level"]["datas"]
-                if row["i_d"] == infos[2]
-            ),
-            {},
-        )
-        vitality_interval = next(
-            (
-                int(row["values"][0]) * 1000
-                for row in res["GlobalConfig"]["config"]["datas"]
-                if row.get("key") == "Player_Recover_Vitality_Second"
-            ),
-            600_000,
-        )
-        for item_id, interval_ms, maximum in (
-            (10, vitality_interval, level_row.get("player_vitality", 150)),
-            (11, 60_000, level_row.get("player_energy", 800)),
-        ):
-            item = ItemDetail()
-            item_b = db.get_item_detail(session.player_id, item_id)
-            if not item_b:
-                continue
-            item.ParseFromString(item_b)
-            current_num = max(0, item.main_item.base_item.num)
-            if current_num < maximum:
-                item.main_item.base_item.num = min(
-                    maximum, current_num + elapsed_ms // interval_ms
-                )
-            db.set_item_detail(session.player_id, item.SerializeToString(), item_id)
+        stamina.recover(player_id, now_ms=now_ms)
         db.set_players_info(session.player_id, "last_login_time", now_ms)
 
         items_data = db.get_item_detail(session.player_id)
@@ -223,6 +197,7 @@ class Handler(PacketHandler):
 
         # 场景状态紧随初始物品，功能和活动初始化在其后。
         flag_state.unlock_world_level_challenges(session, notify=False)
+        furniture_capacity.send_garden_info(session)
         session.send(MsgId.SceneDataNotice, make_SceneDataNotice(session), 0)
         chat_expression.send_login_notice(session)
         action_unlock.send_login_notice(session)

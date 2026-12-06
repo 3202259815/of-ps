@@ -5,9 +5,11 @@ from collections import defaultdict
 from contextlib import nullcontext
 from typing import Any, Dict, Optional, List
 
+from utils.res_loader import find_row
+
 logger = logging.getLogger(__name__)
 
-_scene: Dict[int, Dict[int, Dict[int, Any]]] = defaultdict(lambda: defaultdict(dict))
+_scene: Dict[int, Dict[int, Dict[int, List[Any]]]] = defaultdict(lambda: defaultdict(dict))
 _action: List = []
 _scene_action: Dict[int, Dict[int, List]] = defaultdict(lambda: defaultdict(list))
 _chat_msg: List = []
@@ -33,6 +35,32 @@ lock_rec_list = threading.Lock()
 lock_chair = threading.RLock()
 
 
+def fashion_chair_owner(chair_id):
+    """实包腰饰座位 ID = 100000000000 + 穿戴者 UID * 1000 + 22。"""
+    if chair_id < 100000000000:
+        return None
+    encoded = chair_id - 100000000000
+    owner_id, part = encoded // 1000, encoded % 1000
+    return owner_id if owner_id and part == 22 else None
+
+
+def has_fashion_chair(session):
+    """当前出场角色穿戴了可坐腰饰，如友情的重量。"""
+    item_id = session.scene_player.team.char1.outfit_preset.pend_pelvis
+    row = find_row("Fashion", "fashion_info", item_id) if item_id else None
+    return bool(row and row.get("is_can_sit") == 1)
+
+
+def release_fashion_chair_passengers(session):
+    """腰饰卸下或穿戴者离场时，解除直接乘坐关系；上层仍可独立叠坐。"""
+    with lock_chair:
+        for other in get_scene_sessions(session.scene_id, session.channel_id):
+            seat = getattr(other, "seated_chair", None)
+            if (seat and seat[:2] == (session.scene_id, session.channel_id)
+                    and fashion_chair_owner(seat[2]) == session.player_id):
+                other.seated_chair = None
+
+
 def chair_occupied(scene_id, channel_id, chair_id, seat_id, exclude=None):
     """调用方持座位锁；只检查同场景频道中仍在线的玩家。"""
     seat = (scene_id, channel_id, chair_id, seat_id)
@@ -45,6 +73,18 @@ def chair_occupied(scene_id, channel_id, chair_id, seat_id, exclude=None):
 def release_chair(session):
     with lock_chair:
         session.seated_chair = None
+        session.seated_vehicle = None
+        release_vehicle_passengers(session)
+        release_fashion_chair_passengers(session)
+
+
+def release_vehicle_passengers(session):
+    """载具消失、切换或离开场景时，清除仍在线的乘客座位。"""
+    with lock_chair:
+        for other in get_scene_sessions(session.scene_id, session.channel_id):
+            seat = getattr(other, "seated_vehicle", None)
+            if seat and seat[:3] == (session.scene_id, session.channel_id, session.player_id):
+                other.seated_vehicle = None
 
 
 def get_session():
@@ -74,13 +114,15 @@ def get_recorder(scene_id: int, channel_id: int) -> Optional[Any]:
         ch = sc.get(channel_id)
         if not ch:
             return {}
-        return dict(ch)
+        return {player_id: records[-1] for player_id, records in ch.items()}
 
 
 def up_recorder(scene_id: int, channel_id: int, player_id: int, rec_data: Any) -> None:
     with lock_scene:
         with lock_rec_list:
-            _scene[scene_id][channel_id][player_id] = rec_data
+            records = _scene[scene_id][channel_id].setdefault(player_id, [])
+            # data_lst 本身也携带带帧号的命令；完整记录按接收顺序广播。
+            records.append(rec_data)
             rec = (scene_id, channel_id)
             if rec not in _rec_list:
                 _rec_list.append(rec)
@@ -231,9 +273,9 @@ def broadcast_scene(scene_id, channel_id, msg_id, notice, *, source=None, exclud
         send_scene(session, scene_id, channel_id, msg_id, notice, prepared=prepared)
 
 
-def up_scene_action(scene_id: int, channel_id: int, action: Any) -> None:
+def up_scene_action(scene_id: int, channel_id: int, action: Any, *, source=None) -> None:
     with lock_scene_action:
-        _scene_action[scene_id][channel_id].append(action)
+        _scene_action[scene_id][channel_id].append((action, source) if source is not None else action)
 
 
 def up_chat_msg(chat_channel_id: int, scene_id: int, channel_id: int, notice) -> None:

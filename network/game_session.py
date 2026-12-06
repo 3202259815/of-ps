@@ -68,6 +68,7 @@ class GameSession:
         "badge_id",
         "scene_player",
         "seated_chair",
+        "seated_vehicle",
         "temp_pack",
         "temp_pack_max_size",
         "pet_box_coin_rate",
@@ -78,6 +79,7 @@ class GameSession:
         "drop_lock",
         "temp_furnitures",
         "temp_furniture_lock",
+        "pending_furniture",
         "gomoku_single_result",
         "color_data",
         "fishing",
@@ -135,6 +137,7 @@ class GameSession:
         self.badge_id = Config.DEFAULT_BADGE_ID
         self.scene_player = ScenePlayer()
         self.seated_chair = None
+        self.seated_vehicle = None
         self.temp_pack = []
         self.temp_pack_max_size = None
         self.pet_box_coin_rate = 0
@@ -145,6 +148,7 @@ class GameSession:
         self.drop_lock = threading.RLock()
         self.temp_furnitures = {}
         self.temp_furniture_lock = threading.RLock()
+        self.pending_furniture = None
         self.gomoku_single_result = None
         self.color_data = [None, None, PosColor()]
         self.fishing = False
@@ -357,8 +361,10 @@ class GameSession:
                 return
             self.running = False
         from server.furniture_state import reclaim
+        from server.scene_data import release_chair
 
         try:
+            release_chair(self)
             reclaim(self)
         except Exception:
             logger.exception("Failed to reclaim temporary furniture for %s", self.player_id)

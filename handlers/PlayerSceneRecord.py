@@ -33,7 +33,8 @@ class Handler(PacketHandler):
         rec = req.data.char_recorder_data_lst
         if rec:
             rec = rec[0]
-            if rec.pos.x != 0:
+            if rec.HasField("pos"):
                 session.scene_player.team.char1.pos.CopyFrom(rec.pos)
+                session.pos[session.scene_id] = type(rec.pos).FromString(rec.pos.SerializeToString())
+            if rec.HasField("rot"):
                 session.scene_player.team.char1.rot.CopyFrom(rec.rot)
-                session.pos[session.scene_id] = rec.pos

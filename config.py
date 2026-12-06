@@ -43,12 +43,14 @@ class Config:
     PACKET_POOL_MAX_WORKERS = 1024
     # 动作广播按场景/频道分片。相同频道固定落在同一独立线程，保留广播顺序。
     ACTION_SYNC_WORKERS = 4
-    SERVER_MAX_TPS = 120
+    # 场景移动记录每个 tick 合并广播一次，即每 200ms 一次。
+    SERVER_MAX_TPS = 5
     # 场景状态广播与体力恢复轮询间隔，单位：现实秒。
     SCENE_STATE_SYNC_INTERVAL = 60.0
     STAMINA_SYNC_INTERVAL = 5
     COMPRESS_THRESHOLD = 0
-    DEBUG_PACKET_PASS = [1007, 1008, 1203, 1206, 2201, 2202]
+    # 家具库存可能一次同步数百种，跳过 2312 的逐包调试日志。
+    DEBUG_PACKET_PASS = [1007, 1008, 1203, 1206, 2201, 2202, 2312]
     # 连续中断信号确认退出的时间窗口，单位：秒。
     CMD_SIGINT_WINDOW = 10.0
 

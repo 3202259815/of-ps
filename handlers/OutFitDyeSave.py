@@ -11,6 +11,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
+from utils.character_fashion import sync_saved_dye
 
 
 @packet_handler(MsgId.OutFitDyeSaveReq)
@@ -75,3 +76,4 @@ class Handler(PacketHandler):
             pack.items.add().CopyFrom(outfit)
             if pack.items:
                 session.send(MsgId.PackNotice, pack, 0)
+            sync_saved_dye(session, req.outfit_id, req.scheme_index)

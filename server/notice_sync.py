@@ -106,14 +106,20 @@ def _sync_scene_actions():
         return
     sources = {s.player_id: s for s in get_session()}
     for (sid, cid), notices in pending.items():
-        for notice in notices:
+        for queued in notices:
+            notice, origin = queued if isinstance(queued, tuple) else (queued, None)
             filtered = ServerSceneSyncDataNotice(status=notice.status)
             local = ServerSceneSyncDataNotice(status=notice.status)
             for data in notice.data:
                 source = sources.get(data.player_id)
                 entry = filtered.data.add(player_id=data.player_id)
                 for event in data.server_data:
-                    if event.action_type == SceneActionType.SceneActionType_LEAVE or (
+                    leaving = event.action_type == SceneActionType.SceneActionType_LEAVE
+                    # 顶号重连后旧连接的延迟离场不能删除同场景中的新连接。
+                    if (leaving and origin is not None and source is not origin
+                            and source is not None and in_scene(source, sid, cid)):
+                        continue
+                    if leaving or (
                         source is not None and in_scene(source, sid, cid)
                     ):
                         entry.server_data.add().CopyFrom(event)
@@ -170,12 +176,12 @@ def _sync_records():
     for sid, cid, records in pending:
         notice = PlayerSceneSyncDataNotice(status=StatusCode.StatusCode_OK)
         local = PlayerSceneSyncDataNotice(status=StatusCode.StatusCode_OK)
-        for player_id, record in records.items():
+        for player_id, player_records in records.items():
             source = sources.get(player_id)
             if source is None or not in_scene(source, sid, cid):
                 continue
             data = notice.data.add(player_id=player_id)
-            data.data.add().CopyFrom(record)
+            data.data.extend(player_records)
             if not getattr(source, "remote", False):
                 local.data.add().CopyFrom(data)
         if local.data:
@@ -260,7 +266,7 @@ def notice_sync_loop():
             d.player_id = session.player_id
             sd = d.server_data.add()
             sd.action_type = SceneActionType.SceneActionType_LEAVE
-            up_scene_action(session.scene_id, session.channel_id, notice)
+            up_scene_action(session.scene_id, session.channel_id, notice, source=session)
 
         with lock_session:
             elapsed_real = start_t - _rel_time

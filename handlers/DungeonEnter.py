@@ -102,4 +102,4 @@ class Handler(PacketHandler):
         d.player_id = session.player_id
         sd = d.server_data.add()
         sd.action_type = SceneActionType.SceneActionType_LEAVE
-        scene_data.up_scene_action(session.scene_id, session.channel_id, notice)
+        scene_data.up_scene_action(session.scene_id, session.channel_id, notice, source=session)

@@ -29,21 +29,24 @@ from proto.net_pb2 import (
 from network.msg_id import MsgId
 from config import Config
 import utils.db as db
-from utils.res_loader import res, table_rows
+from utils.res_loader import find_row, res, table_rows
 import random
 import server.scene_data as scene_data
 import server.notice_sync as notice_sync
 from utils import flag_config, flag_state, collection_state, weather, global_buff, garden_state, quest_track, abyss_rank
+from utils.character_tools import scene_tool_id
 from utils import treasure_box as tb_idx
 from utils.equipment_pool import random_equipment_ids, choose_weapon
 from utils import world_level as world_rules
 from utils.armor_roll import fill_random_properties
 from utils import refresh, scene_progress
+from utils import furniture_capacity
 
 
 def make_ScenePlayer(session):
     # 构造ScenePlayer
     player = session.scene_player
+    had_fashion_chair = scene_data.has_fashion_chair(session)
     player.player_id = session.player_id
     player.player_name = session.player_name
 
@@ -93,7 +96,32 @@ def make_ScenePlayer(session):
     else:
         player.is_birthday = False  # 判断生日
 
-    player.team.CopyFrom(make_SceneTeam(session.player_id, char_ids))
+    # 队伍/外观重建只替换角色配置，保留玩家此刻的场景位置和朝向。
+    team = make_SceneTeam(session.player_id, char_ids)
+    with scene_data.scene_lock(session):
+        for member, previous in zip(
+            (team.char1, team.char2, team.char3),
+            (player.team.char1, player.team.char2, player.team.char3),
+        ):
+            if previous.HasField("pos"):
+                member.pos.CopyFrom(previous.pos)
+            if previous.HasField("rot"):
+                member.rot.CopyFrom(previous.rot)
+        player.team.CopyFrom(team)
+    if had_fashion_chair and not scene_data.has_fashion_chair(session):
+        scene_data.release_fashion_chair_passengers(session)
+    update_scene_vehicle(session)
+
+
+def update_scene_vehicle(session):
+    """载具是当前队长正在使用的采集装备，场景中另传物品ID。"""
+    player = session.scene_player
+    item_id = player.team.char1.gather_weapon
+    weapon = find_row("Weapon", "weapon", item_id) if item_id else None
+    vehicle_id = item_id if weapon is not None and weapon.get("new_weapon_type") == 21 else 0
+    if player.vehicle_item_id != vehicle_id:
+        scene_data.release_vehicle_passengers(session)
+    player.vehicle_item_id = vehicle_id
 
 
 def _fill_scene_equip(player_id, char_msg, chr):
@@ -211,7 +239,7 @@ def make_SceneTeam(player_id, char_ids, team=None, dungeon_id=0):
                 item.ParseFromString(blob)
                 char_msg.weapon_id = item.main_item.weapon.weapon_id
                 char_msg.weapon_star = item.main_item.weapon.star
-        char_msg.gather_weapon = chr.gather_weapon  # 设置采集武器
+        char_msg.gather_weapon = scene_tool_id(player_id, chr.gather_weapon)
         _fill_scene_equip(player_id, char_msg, chr)
 
         if dungeon_id:
@@ -978,12 +1006,7 @@ def make_SceneDataNotice(session):
     for riddle_id in sorted(scene_progress.riddle_ids(session.scene_id)):
         if db.has_riddle_complete(session.player_id, riddle_id):
             data.riddles.add(riddle_id=riddle_id, state=BattleState.Finish, is_win=True)
-    for furniture in db.get_furniture(
-        session.scene_id, session.channel_id
-    ):  # (scene_id, channel_id, player_id, furniture_id,furniture_detail_blob)
-        data.scene_garden_data.garden_furniture_info_map[furniture[3]].ParseFromString(
-            furniture[4]
-        )
+    furniture_capacity.fill_scene(session, data.scene_garden_data)
     if session.scene_id == 9999:
         data.placed_characters.extend(make_scene_placed_characters(session.channel_id))
         owner_id = garden_state.channel_owner_id(session)
@@ -1040,6 +1063,20 @@ def make_SceneDataNotice(session):
     for i in scene_data.get_scene_player(session.scene_id, session.channel_id):
         if not any(player.player_id == i.player_id for player in data.players):
             data.players.add().CopyFrom(i)
+    with scene_data.lock_chair:
+        vehicles = {
+            player.player_id: data.vehicle_info_list.add(chair_id=player.player_id)
+            for player in data.players if player.vehicle_item_id
+        }
+        for other in scene_data.get_scene_sessions(session.scene_id, session.channel_id):
+            chair = getattr(other, "seated_chair", None)
+            if chair and chair[:2] == (session.scene_id, session.channel_id):
+                data.chair_info_list.add(
+                    chair_id=chair[2], seat_id=chair[3], player_id=other.player_id,
+                )
+            seat = getattr(other, "seated_vehicle", None)
+            if seat and seat[:2] == (session.scene_id, session.channel_id) and seat[2] in vehicles:
+                vehicles[seat[2]].seat_info[seat[3]] = other.player_id
     data.channel_id = session.channel_id
     data.tod_time = int(notice_sync.tod_time)
     data.weather_type = weather.weather_at(int(notice_sync.game_time_seconds // 3600))

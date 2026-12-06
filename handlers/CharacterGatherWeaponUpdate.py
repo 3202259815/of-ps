@@ -11,6 +11,9 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
+from utils import character_tools
+from utils.res_loader import find_row
+from utils.pb_create import update_scene_vehicle
 from server.scene_data import up_scene_action
 
 
@@ -32,13 +35,31 @@ class Handler(PacketHandler):
 
         character = Character()
         character.ParseFromString(character_data[0])
-        character.gather_weapon = weapon_id
+        tool = character_tools.find_tool(session.player_id, weapon_id) if weapon_id else None
+        if weapon_id and tool is None:
+            rsp = CharacterGatherWeaponUpdateRsp(status=StatusCode.StatusCode_ITEM_NOT_ENOUGH)
+            session.send(MsgId.CharacterGatherWeaponUpdateRsp, rsp, packet_id)
+            return
+        if tool is not None:
+            row = find_row("Weapon", "weapon", tool.weapon_id)
+            field = character_tools.TOOL_APPEARANCE_FIELDS.get(row.get("new_weapon_type"))
+            if field:
+                setattr(character.character_appearance, field, tool.instance_id)
+        character.gather_weapon = tool.instance_id if tool is not None else 0
+        scene_weapon_id = tool.weapon_id if tool is not None else 0
 
         db.set_character(session.player_id, character_id, character.SerializeToString())
 
         # 场景同步
-        if character_id in db.get_players_info(session.player_id, "team")[0]:
-            session.scene_player.team.char1.gather_weapon = weapon_id
+        members = [
+            member for member in (session.scene_player.team.char1, session.scene_player.team.char2, session.scene_player.team.char3)
+            if member.char_id == character_id
+        ]
+        if members:
+            for member in members:
+                member.gather_weapon = scene_weapon_id
+                member.character_appearance.CopyFrom(character.character_appearance)
+            update_scene_vehicle(session)
 
             sy = ServerSceneSyncDataNotice()
             sy.status = StatusCode.StatusCode_OK

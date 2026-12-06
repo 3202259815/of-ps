@@ -551,8 +551,8 @@ def _handle_data(origin, datas, mid, payload, owner_server="", owner_id=0):
         rsp.ParseFromString(payload)
         for d in rsp.data:
             d.player_id = _trans_id(origin, d.player_id)
-            if d.data:
-                up_recorder(datas[0], datas[1], d.player_id, d.data[0])
+            for record in d.data:
+                up_recorder(datas[0], datas[1], d.player_id, record)
 
 
 def _share_servers(addr):

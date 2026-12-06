@@ -3,7 +3,6 @@ from network.msg_id import MsgId
 
 from proto.net_pb2 import GardenFurnitureSchemeReq, GardenFurnitureSchemeRsp, StatusCode
 import utils.garden_state as garden_state
-import utils.db as db
 
 """
 # 查询家具方案列表 2623 2624
@@ -19,7 +18,7 @@ class Handler(PacketHandler):
         rsp = GardenFurnitureSchemeRsp()
         rsp.status = StatusCode.StatusCode_OK
 
-        # 方案经 garden_state -> db.get_schemes/set_schemes 持久化
+        # 首次查询补齐保存槽位，已有方案的名称和家具快照保持不变。
         for scheme_id, name in garden_state.get_scheme_names(session.player_id).items():
             rsp.schemes[scheme_id] = name
 

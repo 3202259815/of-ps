@@ -77,7 +77,7 @@ async def account_login(request: Request):
 
     user = db.get_sdk_user_info(username, password)
     if not user:
-        return _err("账号不存在或密码错误")
+        return _err("密码错误")
 
     uid = int(user["id"])
     token = user.get("user_token") or ""
@@ -114,7 +114,7 @@ async def account_register(request: Request):
         "SELECT id FROM users WHERE username=?", (username,)
     ).fetchone()
     if exists:
-        return _err("账号已存在")
+        return _err("账号已存在，请直接登录（无需注册）")
 
     user = db.get_sdk_user_info(username, password)
     if not user:

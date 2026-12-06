@@ -300,6 +300,41 @@ async def api_settings_post(request: Request):
     return {"ok": True, "allow_register": bool(s.get("allow_register", True))}
 
 
+
+def _push_mail(uid, mail):
+    """在线玩家实时收到邮件推送（ReceiveMailNotice）。"""
+    try:
+        from proto.net_pb2 import ReceiveMailNotice, StatusCode
+    except Exception:
+        return 0
+    try:
+        from network.msg_id import MsgId
+    except Exception:
+        try:
+            from proto.net_pb2 import MsgId  # type: ignore
+        except Exception:
+            MsgId = getattr(ce, "MsgId", None)
+    if MsgId is None:
+        return 0
+    try:
+        sessions = _sessions() or []
+    except Exception:
+        return 0
+    sent = 0
+    for session in sessions:
+        try:
+            if int(getattr(session, "player_id", 0) or 0) != int(uid):
+                continue
+            notice = ReceiveMailNotice()
+            notice.status = StatusCode.StatusCode_OK
+            notice.mail.CopyFrom(mail)
+            session.send(MsgId.ReceiveMailNotice, notice.SerializeToString(), 0)
+            sent += 1
+        except Exception:
+            continue
+    return sent
+
+
 @app.post("/api/mail/send")
 async def api_mail_send(request: Request):
     if not _token_ok(request):
@@ -318,10 +353,11 @@ async def api_mail_send(request: Request):
         mail_id = _next_mail_id(uid)
         mail = _build_mail(mail_id, sender, title, content, items, wm.get("overdue_day", 3650))
         ce.db.set_mail(uid, mail_id, mail.SerializeToString())
+        pushed = _push_mail(uid, mail)
     except Exception as exc:
         logger.exception("send mail failed")
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
-    return {"ok": True, "uid": uid, "mail_id": mail_id, "title": title,
+    return {"ok": True, "uid": uid, "mail_id": mail_id, "title": title, "pushed": pushed,
             "items": items, "note": "邮件已入库，玩家打开邮箱即可看到"}
 
 
@@ -341,6 +377,7 @@ async def api_mail_blast(request: Request):
             mail_id = _next_mail_id(p["uid"])
             mail = _build_mail(mail_id, sender, title, content, items, wm.get("overdue_day", 3650))
             ce.db.set_mail(p["uid"], mail_id, mail.SerializeToString())
+            _push_mail(p["uid"], mail)
             sent.append(p["uid"])
         except Exception as exc:
             failed.append([p["uid"], str(exc)])

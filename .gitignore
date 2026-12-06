@@ -23,3 +23,12 @@ build
 /server.spec
 /link_pool.json
 .idea
+# local runtime / secrets
+data/
+*.log
+tools/proxy/logs/
+tools/proxy/*.key
+player.db
+player.db-wal
+player.db-shm
+run_smoke.log

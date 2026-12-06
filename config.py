@@ -20,10 +20,10 @@ class Config:
     PHOTO_STORAGE_DIR = "data/photos"
 
     # 游戏服务监听与对外地址
-    GAME_SERVER_GADGET_IP = "127.0.0.1"  # access
-    GAME_SERVER_GADGET_PORT = 11033
+    GAME_SERVER_GADGET_IP = "0.0.0.0"  # access
+    GAME_SERVER_GADGET_PORT = 21001
     GAME_SERVER_IP = "0.0.0.0"  # listen
-    GAME_SERVER_PORT = 11033
+    GAME_SERVER_PORT = 21001
 
     # 联服连接
     LINK_OTHER_SERVER = False
@@ -1039,3 +1039,43 @@ class Config:
             31: ((110530501, 1),),
         },
     }
+
+# ================= ENV OVERRIDE (docker / deploy) =================
+def _apply_env_overrides():
+    import os as _os
+    bools = ("1", "true", "yes", "on")
+    mapping = {
+        "HTTP_HOST": ("HTTP_HOST", str),
+        "HTTP_PORT": ("HTTP_PORT", int),
+        "GAME_SERVER_IP": ("GAME_SERVER_IP", str),
+        "GAME_SERVER_PORT": ("GAME_SERVER_PORT", int),
+        "GAME_SERVER_GADGET_IP": ("GAME_SERVER_GADGET_IP", str),
+        "GAME_SERVER_GADGET_PORT": ("GAME_SERVER_GADGET_PORT", int),
+        "IN_MEMORY": ("IN_MEMORY", bool),
+        "DB_PATH": ("DB_PATH", str),
+        "SESSION_POOL_MAX_WORKERS": ("SESSION_POOL_MAX_WORKERS", int),
+        "PACKET_POOL_MAX_WORKERS": ("PACKET_POOL_MAX_WORKERS", int),
+    }
+    for env_key, (attr, typ) in mapping.items():
+        raw = _os.environ.get(env_key)
+        if raw is None or raw == "":
+            continue
+        try:
+            value = (raw.strip().lower() in bools) if typ is bool else typ(raw)
+        except ValueError:
+            continue
+        setattr(Config, attr, value)
+    gate = _os.environ.get("GATE_PORT")
+    if gate:
+        try:
+            g = int(gate)
+            Config.GAME_SERVER_PORT = g
+            Config.GAME_SERVER_GADGET_PORT = g
+        except ValueError:
+            pass
+    public_ip = (_os.environ.get("PUBLIC_IP") or "").strip()
+    if public_ip:
+        Config.GAME_SERVER_GADGET_IP = public_ip
+
+
+_apply_env_overrides()

@@ -12,7 +12,7 @@ from urllib.parse import urlencode, urlsplit
 from http_server.handlers.dispatch_handler import DispatchHandler
 from http_server.client_versions import request_params
 from http_server.handlers.oauth_handler import OAuthHandler
-from http_server import quick_sdk
+from http_server import quick_sdk, account_compat
 import utils.db as db
 from config import Config
 from utils.photo_share import photo_path
@@ -24,6 +24,7 @@ WEBSTATIC_DIR = APP_DIR / "webstatic"
 ASSETS_DIR = APP_DIR / "assets"
 
 app = FastAPI(title="gadget")
+app.include_router(account_compat.router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -122,7 +123,7 @@ async def get_image(version: str, filename: str, request: Request):
 
 @app.post("/dispatch/region_info")
 async def route_region_info(request: Request):
-    result = DispatchHandler.region_info(await request_params(request))
+    result = DispatchHandler.region_info(await request_params(request), request.headers.get("host"))
     # 官服下发完整URL，客户端直接在其后拼接/thumb/{code}或/{code}。
     result["photo_share_cdn_url"] = str(request.base_url).rstrip("/") + "/photos"
     return JSONResponse(result)

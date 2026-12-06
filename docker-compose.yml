@@ -1,0 +1,33 @@
+services:
+  ofps:
+    build:
+      context: .
+    image: of-ps:latest
+    container_name: of-ps
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      HTTP_HOST: "0.0.0.0"
+      GAME_SERVER_IP: "0.0.0.0"
+      DB_PATH: "/app/data/player.db"
+      IN_MEMORY: "false"
+      GAME_SERVER_GADGET_IP: "${PUBLIC_IP:-0.0.0.0}"
+      GAME_SERVER_PORT: "${GATE_PORT:-25566}"
+      GAME_SERVER_GADGET_PORT: "${GATE_PORT:-25566}"
+    ports:
+      - "${HTTP_PORT:-25565}:${HTTP_PORT:-25565}"
+      - "${GATE_PORT:-25566}:${GATE_PORT:-25566}"
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./resources:/app/resources
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"

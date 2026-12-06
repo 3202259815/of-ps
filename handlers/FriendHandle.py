@@ -30,7 +30,9 @@ class Handler(PacketHandler):
 
         stat = db.get_friend_info(session.player_id, req.player_id, "friend_status")[0]
 
-        if stat != None:
+        if stat is None:
+            rsp.status = StatusCode.StatusCode_FRIEND_NOT_APPLY
+        else:
             match stat:
                 case 0:  # 非好友
                     rsp.status = StatusCode.StatusCode_FRIEND_NOT_APPLY

@@ -24,10 +24,10 @@ class Handler(PacketHandler):
         ):
             if req.type == friend_info[1] or req.type == 0:
                 info = rsp.info.add()
-                info.alias = friend_info[2]
-                info.friend_tag = friend_info[3]
-                info.friend_intimacy = friend_info[4]
-                info.friend_background = friend_info[5]
+                info.alias = friend_info[2] if friend_info[2] is not None else ""
+                info.friend_tag = friend_info[3] if friend_info[3] is not None else 0
+                info.friend_intimacy = friend_info[4] if friend_info[4] is not None else 0
+                info.friend_background = friend_info[5] if friend_info[5] is not None else 0
                 make_PlayerBriefInfo(friend_info[0], info.info)
 
         session.send(MsgId.FriendRsp, rsp, packet_id)  # 1739,1740

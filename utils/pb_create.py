@@ -1103,29 +1103,22 @@ def make_PlayerBriefInfo(player_id, info=None):
     if info == None:
         info = PlayerBriefInfo()
     info.is_online = player_id in online_player_ids
-    (
-        info.player_id,
-        info.nick_name,
-        info.level,
-        info.head,
-        info.last_login_time,
-        info.sex,
-        info.phone_background,
-        info.sign,
-        info.guild_name,
-        info.team_leader_badge,
-        info.character_id,
-        info.create_time,
-        info.player_label,
-        info.account_type,
-        info.birthday,
-        info.hide_value,
-        info.avatar_frame,
-    ) = db.get_players_info(
+    values = db.get_players_info(
         player_id,
         "player_id,player_name,level,head,last_login_time,sex,phone_background,sign,guild_name,team_leader_badge,character_id,create_time,player_id,account_type,birthday,hide_value,avatar_frame",
     )
+    fields = (
+        "player_id", "nick_name", "level", "head", "last_login_time", "sex",
+        "phone_background", "sign", "guild_name", "team_leader_badge", "character_id",
+        "create_time", "player_label", "account_type", "birthday", "hide_value", "avatar_frame",
+    )
+    defaults = PlayerBriefInfo()
+    if not isinstance(values, (list, tuple)) or len(values) != len(fields):
+        raise ValueError(f"missing player profile: {player_id}")
+    for field, value in zip(fields, values):
+        setattr(info, field, value if value is not None else getattr(defaults, field))
     info.garden_like_num = db.get_garden_info(player_id)[0]
+    info.phone_case = db.get_phone_case(player_id)
     return info
 
 

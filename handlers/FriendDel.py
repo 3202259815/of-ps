@@ -41,11 +41,11 @@ class Handler(PacketHandler):
                     )
 
                     rsp1.type = FriendHandleType.FriendHandleType_DEL
-                    rsp1.target_player_id == req.player_id
+                    rsp1.target_player_id = req.player_id
                     session.send(MsgId.FriendHandleNotice, rsp1, 0)
                     for s in get_session():
                         if s.player_id == req.player_id:
-                            rsp1.target_player_id == session.player_id
+                            rsp1.target_player_id = session.player_id
                             s.send(MsgId.FriendHandleNotice, rsp1, 0)
                             break
 

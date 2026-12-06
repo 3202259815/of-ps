@@ -181,7 +181,8 @@ class PacketFactory:
             handler.handle(session, data, packet_id)
         except Exception:
             exception_traceback = traceback.format_exc()
-            logger.error(f"Error processing {msg_id} packet: \n{exception_traceback}")
+            logger.error("Error processing %s packet: player=%s packet=%s\n%s",
+                         msg_id, session.player_id, packet_id, exception_traceback)
             cls._log_unknown_packet(msg_id, data)
             session.send(msg_id + 1, b"\x08\x02", packet_id, True)
 

@@ -1065,7 +1065,7 @@ def unlock_character_payment(player_id, character_id, pool_id, period):
 
 def get_friend_info(player_id, friend_id=None, info_name="*"):
     """获取好友信息"""
-    if friend_id:
+    if friend_id is not None:
         cur = db.execute(
             f"SELECT {info_name} FROM friend WHERE player_id=? AND friend_id=?",
             (player_id, friend_id),

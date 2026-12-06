@@ -7,10 +7,10 @@ from proto.net_pb2 import (
     ItemDetail,
     PackNotice,
     StatusCode,
+    FriendStatus,
 )
 import utils.db as db
-from utils.res_loader import res
-import time
+from utils.res_loader import find_row, table_rows
 from utils import refresh
 
 """
@@ -18,15 +18,20 @@ from utils import refresh
 Item.relate_i_d = 增加的亲密度(1501/1502/1503 -> 5/10/20);
 GlobalConfig: IntimacyMax=99999 总上限, IntimacyGiftMaxUseNumber=999 每日赠送次数上限,
 IntimacyLevelUnLockGift=1 亲密度等级>=1(即已是好友)才可赠送。
-每日赠送计数持久化于 kv(ns=intimacy, key=<日期>:<好友id>)。
+每日赠送计数持久化于 intimacy_daily。
 """
 
 
-def _gift_daily_cap():
-    for e in res["GlobalConfig"]["config"]["datas"]:
-        if e.get("key") == "IntimacyGiftMaxUseNumber":
-            return int(e["values"][0])
-    return 999
+def _config_int(key, default):
+    for row in table_rows("GlobalConfig", "config"):
+        if not isinstance(row, dict) or row.get("key") != key:
+            continue
+        values = row.get("values")
+        if not isinstance(values, (list, tuple)) or not values:
+            return default
+        value = values[0]
+        return int(value) if isinstance(value, (int, str)) else default
+    return default
 
 
 @packet_handler(MsgId.UseItemFriendIntimacyReq)
@@ -39,17 +44,11 @@ class Handler(PacketHandler):
         rsp.friend_id = req.friend_id
 
         # 道具配置(new_bag_item_tag=45 亲密度道具, relate_i_d=增加值)
-        cfg = next(
-            (
-                e
-                for e in res["Item"]["item"]["datas"]
-                if isinstance(e, dict) and e.get("i_d") == req.item_id
-            ),
-            None,
-        )
-        increase = int(cfg.get("relate_i_d", 0)) if cfg else 0
+        cfg = find_row("Item", "item", req.item_id)
+        increase_value = cfg.get("relate_i_d") if cfg and cfg.get("new_bag_item_tag") == 45 else None
+        increase = int(increase_value) if isinstance(increase_value, (int, str)) else 0
         item_data = db.get_item_detail(session.player_id, req.item_id)
-        if not cfg or not increase or not item_data:
+        if increase <= 0 or not item_data:
             rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
             rsp.intimacy = 0
             session.send(MsgId.UseItemFriendIntimacyRsp, rsp, packet_id)
@@ -57,18 +56,28 @@ class Handler(PacketHandler):
 
         # 双向好友关系校验
         friend_row = db.get_friend_info(
-            session.player_id, req.friend_id, "friend_intimacy"
+            session.player_id, req.friend_id, "friend_status,friend_intimacy"
         )
-        if not friend_row:
+        reverse_status = db.get_friend_info(req.friend_id, session.player_id, "friend_status")[0]
+        if (req.friend_id == session.player_id or len(friend_row) != 2
+                or friend_row[0] != FriendStatus.FriendStatus_FRIEND
+                or reverse_status != FriendStatus.FriendStatus_FRIEND):
             rsp.status = StatusCode.StatusCode_FRIEND_NOT_EXIST
             rsp.intimacy = 0
             session.send(MsgId.UseItemFriendIntimacyRsp, rsp, packet_id)
             return
-        current_intimacy = friend_row[0]
+        current_intimacy = friend_row[1] if friend_row[1] is not None else 0
+        intimacy_max = _config_int("IntimacyMax", 99999)
+        if current_intimacy >= intimacy_max:
+            rsp.status = StatusCode.StatusCode_FRIEND_INTIMACY_LIMIT
+            rsp.intimacy = current_intimacy
+            session.send(MsgId.UseItemFriendIntimacyRsp, rsp, packet_id)
+            return
 
         # 每日赠送次数(IntimacyGiftMaxUseNumber)
-        used = int(db.get_intimacy_daily_count(session.player_id, req.friend_id, refresh.day_index()) or 0)
-        cap = _gift_daily_cap()
+        day = refresh.day_index()
+        used = int(db.get_intimacy_daily_count(session.player_id, req.friend_id, day) or 0)
+        cap = _config_int("IntimacyGiftMaxUseNumber", 999)
         if used >= cap:
             rsp.status = StatusCode.StatusCode_FRIEND_INTIMACY_DAY_GIFT_LIMIT
             rsp.intimacy = current_intimacy
@@ -89,16 +98,6 @@ class Handler(PacketHandler):
         )
 
         # 亲密度双向同步, IntimacyMax 封顶
-        intimacy_max = 99999
-        for e in res["GlobalConfig"]["config"]["datas"]:
-            if e.get("key") == "IntimacyMax":
-                intimacy_max = int(e["values"][0])
-                break
-        if current_intimacy >= intimacy_max:
-            rsp.status = StatusCode.StatusCode_FRIEND_INTIMACY_LIMIT
-            rsp.intimacy = current_intimacy
-            session.send(MsgId.UseItemFriendIntimacyRsp, rsp, packet_id)
-            return
         new_intimacy = min(current_intimacy + increase, intimacy_max)
         db.set_friend_info(
             session.player_id, req.friend_id, "friend_intimacy", new_intimacy
@@ -106,7 +105,7 @@ class Handler(PacketHandler):
         db.set_friend_info(
             req.friend_id, session.player_id, "friend_intimacy", new_intimacy
         )
-        db.set_intimacy_daily_count(session.player_id, req.friend_id, refresh.day_index(), used + 1)
+        db.set_intimacy_daily_count(session.player_id, req.friend_id, day, used + 1)
 
         rsp.status = StatusCode.StatusCode_OK
         rsp.intimacy = new_intimacy

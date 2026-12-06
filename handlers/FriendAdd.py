@@ -28,6 +28,11 @@ class Handler(PacketHandler):
             session.send(MsgId.FriendAddRsp, rsp, packet_id)
             return
 
+        if not db.get_players_info(req.player_id, "player_id"):
+            rsp.status = StatusCode.StatusCode_PLAYER_NOT_FOUND
+            session.send(MsgId.FriendAddRsp, rsp, packet_id)
+            return
+
         rsp.status, accepted = db.request_friend(session.player_id, req.player_id)
         if accepted:
             friend_state.notify_accepted(session, req.player_id)

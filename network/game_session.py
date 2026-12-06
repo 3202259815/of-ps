@@ -83,6 +83,8 @@ class GameSession:
         "gomoku_single_result",
         "color_data",
         "fishing",
+        "fishing_cast",
+        "fishing_timer",
         "dungeon",
         "dungeon_gather_group",
         "dungeon_gather_counts",
@@ -152,6 +154,8 @@ class GameSession:
         self.gomoku_single_result = None
         self.color_data = [None, None, PosColor()]
         self.fishing = False
+        self.fishing_cast = None
+        self.fishing_timer = None
         self.dungeon = [0, 0, 0, -1]
         self.dungeon_gather_group = 0
         self.dungeon_gather_counts = {}

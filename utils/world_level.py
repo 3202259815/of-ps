@@ -2,7 +2,7 @@
 
 import random
 from config import Config
-from proto.net_pb2 import Achieve, Character
+from proto.net_pb2 import Achieve
 import utils.db as db
 from utils.res_loader import find_row, table_rows
 from utils.equipment_pool import item_qualities
@@ -21,8 +21,6 @@ def requirements_met(player_id, level):
         return False
     if level == 0:
         return True
-    if not team_requirements_met(player_id, level):
-        return False
     conditions = row.get("world_level_info")
     if not isinstance(conditions, (list, tuple)) or not conditions:
         return False
@@ -38,23 +36,6 @@ def requirements_met(player_id, level):
         if Achieve.FromString(records[achieve_id]).count < target.get("count_param", 1):
             return False
     return True
-
-
-def team_requirements_met(player_id, level):
-    if not 0 <= level < len(Config.WORLD_TEAM_LEVEL_REQUIREMENTS):
-        return False
-    captain_min, average_min = Config.WORLD_TEAM_LEVEL_REQUIREMENTS[level]
-    rows = db.get_players_info(player_id, "team")
-    team = [cid for cid in rows[0] if cid] if rows else []
-    if not team:
-        return level == 0
-    levels = []
-    for cid in team:
-        blobs = db.get_characters(player_id, cid)
-        if not blobs:
-            return False
-        levels.append(Character.FromString(blobs[0]).level)
-    return levels[0] >= captain_min and sum(levels) >= average_min * len(levels)
 
 
 def equipment_level_cap(level, player_level):

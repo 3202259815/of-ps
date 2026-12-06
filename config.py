@@ -146,7 +146,6 @@ class Config:
     WEATHER_FORECAST_MESSAGE_ID = 4
     WEATHER_FORECAST_HOURS = 12
     WEATHER_RAIN_HOURS = 2
-    WORLD_TEAM_LEVEL_REQUIREMENTS = ((0, 0), (40, 35), (50, 40), (60, 50), (70, 55), (80, 65))
     # 区域装置首次激活奖励：初始空间的 101 不发放，开放世界装置均发放。
     AREA_UNLOCK_REWARDS = ((1, 300), (102, 10), (101, 1000))
 

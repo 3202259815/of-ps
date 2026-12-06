@@ -37,7 +37,7 @@ class Config:
 
     # 数据库
     DB_PATH = "./data/player.db"
-    IN_MEMORY = True  # False=文件库；True=内存库+save命令/退出快照
+    IN_MEMORY = False  # False=文件库（每次写直接落盘，强杀不丢档）；True=内存库+退出快照
 
     # 线程、同步与调试
     PACKET_POOL_MIN_WORKERS = 4

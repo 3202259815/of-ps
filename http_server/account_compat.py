@@ -13,6 +13,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 import utils.db as db
+from utils import runtime_settings
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +98,8 @@ async def account_login(request: Request):
 @router.post("/account/register")
 async def account_register(request: Request):
     """登录器的"自动注册"分支会先调这里；主库登录本身已能建号，这里做显式落库。"""
+    if not runtime_settings.allow_register():
+        return _err("新玩家注册已关闭（可在后台管理页开启）")
     body = await _json_body(request)
     username = str(body.get("username") or "").strip()
     password = str(body.get("password") or "")

@@ -195,6 +195,179 @@ async def api_give_all(request: Request):
     return {"ok": True, "uid": uid, "item": "all", "note": "玩家不在线时指令不会生效"}
 
 
+
+# ---------------- 注册开关 / 邮件 ----------------
+import time as _time
+
+from proto.net_pb2 import MailBriefData, MailContentType
+from utils import runtime_settings as rsettings
+
+
+def _parse_items(text):
+    """把 "108 1488891" 这种多行文本解析成 [[id, num], ...]。"""
+    out = []
+    for line in str(text or "").replace(",", "\n").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.replace("x", " ").replace("*", " ").split()
+        try:
+            item_id = int(parts[0])
+            num = int(parts[1]) if len(parts) > 1 else 1
+        except Exception:
+            continue
+        if item_id > 0 and num > 0:
+            out.append([item_id, num])
+    return out
+
+
+def _items_text(items):
+    return "\n".join("%s %s" % (i, n) for i, n in (items or []))
+
+
+def _next_mail_id(player_id):
+    try:
+        cur = ce.db.execute("SELECT MAX(mail_id) FROM mail WHERE player_id=?", (int(player_id),))
+        row = cur.fetchone()
+        cur_max = int(row[0]) if row and row[0] is not None else 0
+    except Exception:
+        cur_max = 0
+    return max(cur_max + 1, 100)
+
+
+def _build_mail(mail_id, sender, title, content, items, overdue_day=3650):
+    mail = MailBriefData()
+    mail.mail_id = int(mail_id)
+    mail.sender = sender or "aac"
+    mail.content_type = MailContentType.MailContentType_TEXT
+    mail.send_time = int(_time.time())
+    mail.title = title or "of-ps"
+    mail.content = content or ""
+    mail.overdue_day = int(overdue_day or 3650)
+    for item_id, num in items or []:
+        tmp = mail.items.add()
+        tmp.item_id = int(item_id)
+        tmp.num = int(num)
+    return mail
+
+
+@app.get("/api/settings")
+async def api_settings_get(request: Request):
+    if not _token_ok(request):
+        return JSONResponse({"ok": False, "error": "token 无效"}, status_code=403)
+    s = rsettings.load()
+    wm = rsettings.welcome_mail()
+    return {
+        "ok": True,
+        "allow_register": bool(s.get("allow_register", True)),
+        "welcome_mail": {
+            "sender": wm.get("sender", "aac"),
+            "title": wm.get("title", ""),
+            "content": wm.get("content", ""),
+            "overdue_day": wm.get("overdue_day", 3650),
+            "items_text": _items_text(wm.get("items")),
+        },
+    }
+
+
+@app.post("/api/settings")
+async def api_settings_post(request: Request):
+    if not _token_ok(request):
+        return JSONResponse({"ok": False, "error": "token 无效"}, status_code=403)
+    body = await request.json()
+    payload = {}
+    if "allow_register" in body:
+        payload["allow_register"] = bool(body.get("allow_register"))
+    wm = body.get("welcome_mail")
+    if isinstance(wm, dict):
+        payload["welcome_mail"] = {
+            "sender": str(wm.get("sender") or "aac"),
+            "title": str(wm.get("title") or "of-ps"),
+            "content": str(wm.get("content") or ""),
+            "overdue_day": int(wm.get("overdue_day") or 3650),
+            "items": _parse_items(wm.get("items_text")),
+        }
+    s = rsettings.save(**payload)
+    logger.info("settings updated: %s", list(payload))
+    return {"ok": True, "allow_register": bool(s.get("allow_register", True))}
+
+
+@app.post("/api/mail/send")
+async def api_mail_send(request: Request):
+    if not _token_ok(request):
+        return JSONResponse({"ok": False, "error": "token 无效"}, status_code=403)
+    body = await request.json()
+    try:
+        uid = int(body.get("uid"))
+    except Exception:
+        return JSONResponse({"ok": False, "error": "uid 必须是数字"}, status_code=400)
+    wm = rsettings.welcome_mail()
+    title = str(body.get("title") or wm.get("title") or "of-ps")
+    content = str(body.get("content") if body.get("content") is not None else wm.get("content") or "")
+    sender = str(body.get("sender") or wm.get("sender") or "aac")
+    items = _parse_items(body.get("items_text")) or list(wm.get("items") or [])
+    try:
+        mail_id = _next_mail_id(uid)
+        mail = _build_mail(mail_id, sender, title, content, items, wm.get("overdue_day", 3650))
+        ce.db.set_mail(uid, mail_id, mail.SerializeToString())
+    except Exception as exc:
+        logger.exception("send mail failed")
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+    return {"ok": True, "uid": uid, "mail_id": mail_id, "title": title,
+            "items": items, "note": "邮件已入库，玩家打开邮箱即可看到"}
+
+
+@app.post("/api/mail/blast")
+async def api_mail_blast(request: Request):
+    if not _token_ok(request):
+        return JSONResponse({"ok": False, "error": "token 无效"}, status_code=403)
+    body = await request.json()
+    wm = rsettings.welcome_mail()
+    title = str(body.get("title") or wm.get("title") or "of-ps")
+    content = str(body.get("content") if body.get("content") is not None else wm.get("content") or "")
+    sender = str(body.get("sender") or wm.get("sender") or "aac")
+    items = _parse_items(body.get("items_text")) or list(wm.get("items") or [])
+    sent, failed = [], []
+    for p in _players():
+        try:
+            mail_id = _next_mail_id(p["uid"])
+            mail = _build_mail(mail_id, sender, title, content, items, wm.get("overdue_day", 3650))
+            ce.db.set_mail(p["uid"], mail_id, mail.SerializeToString())
+            sent.append(p["uid"])
+        except Exception as exc:
+            failed.append([p["uid"], str(exc)])
+    return {"ok": True, "sent": len(sent), "failed": failed[:5], "title": title}
+
+
+
+@app.get("/api/mail/list")
+async def api_mail_list(request: Request, uid: int = 0):
+    if not _token_ok(request):
+        return JSONResponse({"ok": False, "error": "token 无效"}, status_code=403)
+    if not uid:
+        return JSONResponse({"ok": False, "error": "缺少 uid"}, status_code=400)
+    out = []
+    try:
+        blobs = ce.db.get_mail(int(uid)) or []
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+    for blob in blobs:
+        try:
+            m = MailBriefData()
+            m.ParseFromString(blob)
+            out.append({
+                "mail_id": int(m.mail_id),
+                "sender": m.sender,
+                "title": m.title,
+                "items": [[int(i.item_id), int(i.num)] for i in m.items],
+                "send_time": int(m.send_time),
+            })
+        except Exception:
+            continue
+    out.sort(key=lambda x: x["mail_id"], reverse=True)
+    return {"ok": True, "uid": int(uid), "count": len(out), "mails": out[:20]}
+
+
 PAGE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <title>开放空间 · 后台管理</title>
@@ -261,6 +434,40 @@ th { color:#8a93a6; font-weight:500; }
         <table id="items"><thead><tr><th>ID</th><th>名称</th><th>tag</th><th>品质</th></tr></thead><tbody></tbody></table>
       </div>
     </div>
+    <div class="card">
+      <div class="row"><b>新玩家注册</b>
+        <label style="display:flex;gap:6px;align-items:center;font-weight:400">
+          <input type="checkbox" id="allowReg" style="width:auto"> 允许新玩家注册进服</label>
+      </div>
+      <div class="tip">关掉后登录器点登录会提示「新玩家注册已关闭」，已有账号照常能进。</div>
+    </div>
+    <div class="card">
+      <div class="row"><b>新玩家欢迎邮件模板</b><span class="tip">新号进服自动收到这封邮件</span></div>
+      <div class="row">
+        <input id="wmSender" placeholder="发件人" style="width:110px">
+        <input id="wmTitle" placeholder="标题" style="flex:1">
+      </div>
+      <textarea id="wmContent" rows="3" placeholder="正文（支持 Unity 富文本标签）" style="width:100%"></textarea>
+      <div class="row" style="margin-top:8px">
+        <textarea id="wmItems" rows="3" placeholder="附件：每行一个「物品ID 数量」" style="width:100%"></textarea>
+      </div>
+      <div class="row"><button class="primary" onclick="saveSettings()">保存设置</button></div>
+    </div>
+    <div class="card">
+      <div class="row"><b>实时发送邮件</b><span class="tip">发给当前选中的玩家；标题/正文/附件留空则用上面的模板</span></div>
+      <div class="row">
+        <input id="mtSender" placeholder="发件人（可空）" style="width:110px">
+        <input id="mtTitle" placeholder="标题" style="flex:1">
+      </div>
+      <textarea id="mtContent" rows="3" placeholder="正文" style="width:100%"></textarea>
+      <div class="row" style="margin-top:8px">
+        <textarea id="mtItems" rows="2" placeholder="附件：每行「物品ID 数量」" style="width:100%"></textarea>
+      </div>
+      <div class="row">
+        <button class="primary" onclick="sendMail()">发送给选中玩家</button>
+        <button class="warn" onclick="blastMail()">发给全部玩家</button>
+      </div>
+    </div>
     <div id="msg"></div>
   </section>
 </main>
@@ -313,6 +520,51 @@ async function giveAll() {
   msg(d.ok ? `已执行 give ${cur.uid} all` : ('失败：' + (d.error || '')));
 }
 loadPlayers(); searchItems();
+async function loadSettings() {
+  const d = await j('/api/settings');
+  if (!d.ok) return;
+  document.getElementById('allowReg').checked = !!d.allow_register;
+  const w = d.welcome_mail || {};
+  document.getElementById('wmSender').value = w.sender || 'aac';
+  document.getElementById('wmTitle').value = w.title || '';
+  document.getElementById('wmContent').value = w.content || '';
+  document.getElementById('wmItems').value = w.items_text || '';
+}
+async function saveSettings() {
+  const body = {
+    allow_register: document.getElementById('allowReg').checked,
+    welcome_mail: {
+      sender: document.getElementById('wmSender').value.trim(),
+      title: document.getElementById('wmTitle').value.trim(),
+      content: document.getElementById('wmContent').value,
+      items_text: document.getElementById('wmItems').value
+    }
+  };
+  const d = await j('/api/settings', {method:'POST', body: JSON.stringify(body)});
+  msg(d.ok ? ('设置已保存（新玩家注册：' + (d.allow_register ? '允许' : '关闭') + '）') : ('失败：' + (d.error || '')));
+}
+function mailBody(uid) {
+  const body = {
+    title: document.getElementById('mtTitle').value.trim(),
+    content: document.getElementById('mtContent').value,
+    sender: document.getElementById('mtSender').value.trim(),
+    items_text: document.getElementById('mtItems').value
+  };
+  if (uid) body.uid = uid;
+  return body;
+}
+async function sendMail() {
+  if (!cur) return msg('先选玩家');
+  const d = await j('/api/mail/send', {method:'POST', body: JSON.stringify(mailBody(cur.uid))});
+  if (d.ok) { const l = await j('/api/mail/list?uid=' + cur.uid); msg('已发送 mail_id=' + d.mail_id + '，该玩家现有邮件 ' + (l.count||0) + ' 封'); } else { msg('失败：' + (d.error || '')); }
+}
+async function blastMail() {
+  if (!confirm('给全部玩家各发一封同样的邮件？')) return;
+  const d = await j('/api/mail/blast', {method:'POST', body: JSON.stringify(mailBody(null))});
+  msg(d.ok ? ('已发给 ' + d.sent + ' 个玩家') : ('失败：' + (d.error || '')));
+}
+loadSettings();
+
 </script></body></html>
 """
 

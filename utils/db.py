@@ -329,9 +329,12 @@ class db_warp:
     def save(self):
         """仅由显式save或退出调用，先独占全部玩家，再锁库保存。"""
         with _player_locks.all(), self._rw_lock:
-            if self._conn is None or not self._ready:
+            if self._conn is None:
                 return
-            self._conn.commit()
+            try:
+                self._conn.commit()
+            except Exception:
+                logging.getLogger(__name__).exception("commit failed")
             if self._in_memory:
                 disk = sqlite3.connect(self._db_path, check_same_thread=False)
                 self._conn.backup(disk)
@@ -542,7 +545,23 @@ def init_player(player_id):
     # 初始化空间收集物, 没有就是未收集
 
     # 一封欢迎邮件
-    mail = make_welcome_mail()
+    try:
+        from utils import runtime_settings
+
+        wm = runtime_settings.welcome_mail()
+        items = [(int(a), int(b)) for a, b in (wm.get("items") or []) if int(a) > 0]
+    except Exception:
+        wm, items = {}, None
+    mail = make_welcome_mail(items=items or None)
+    if wm:
+        mail.sender = wm.get("sender") or mail.sender
+        mail.title = wm.get("title") or mail.title
+        if wm.get("content"):
+            mail.content = wm["content"]
+        try:
+            mail.overdue_day = int(wm.get("overdue_day") or mail.overdue_day)
+        except Exception:
+            pass
     set_mail(player_id, mail.mail_id, mail.SerializeToString())
     tutorial_state.complete_all(player_id)
 

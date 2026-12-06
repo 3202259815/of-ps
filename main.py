@@ -59,6 +59,20 @@ def main():
     db.init()
     stop_event = cmd.start()
 
+    # 定时落盘：主库的 execute 不自动 commit，强杀会丢档
+    _autosave_stop = threading.Event()
+
+    def _autosave_loop(evt, interval=3.0):
+        while not evt.is_set():
+            if evt.wait(interval):
+                return
+            try:
+                db.save()
+            except Exception:
+                logging.getLogger(__name__).exception("autosave failed")
+
+    threading.Thread(target=_autosave_loop, args=(_autosave_stop,), daemon=True, name="db-autosave").start()
+
     http_thread = threading.Thread(target=http_server.start, daemon=True)
     http_thread.start()
 
@@ -78,6 +92,10 @@ def main():
 
     game_server.stop()
 
+    try:
+        _autosave_stop.set()
+    except Exception:
+        pass
     db.save()  # 退出前落盘(IN_MEMORY 模式回写磁盘快照)
     logger.info("Exited cleanly")
 

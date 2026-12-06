@@ -13,9 +13,12 @@ services:
       DB_PATH: "/app/data/player.db"
       IN_MEMORY: "false"
       GAME_SERVER_GADGET_IP: "${PUBLIC_IP:-0.0.0.0}"
+      ADMIN_PORT: "${ADMIN_PORT:-8081}"
+      ADMIN_TOKEN: "${ADMIN_TOKEN:-}"
       GAME_SERVER_PORT: "${GATE_PORT:-25566}"
       GAME_SERVER_GADGET_PORT: "${GATE_PORT:-25566}"
     ports:
+      - "${ADMIN_PORT:-8081}:${ADMIN_PORT:-8081}"
       - "${HTTP_PORT:-25565}:${HTTP_PORT:-25565}"
       - "${GATE_PORT:-25566}:${GATE_PORT:-25566}"
     volumes:

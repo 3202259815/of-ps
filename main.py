@@ -6,6 +6,7 @@ import os
 import sys
 
 import http_server.server as http_server
+import http_server.admin_web as admin_web
 from network.game_server import GameServer
 import network.remote_link as remote_link
 import utils.res_loader as res_loader
@@ -60,6 +61,8 @@ def main():
 
     http_thread = threading.Thread(target=http_server.start, daemon=True)
     http_thread.start()
+
+    admin_web.start_in_thread()
 
     game_server = GameServer()
     game_server_thread = threading.Thread(target=game_server.start, daemon=True)

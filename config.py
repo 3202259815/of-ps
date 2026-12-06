@@ -1079,3 +1079,14 @@ def _apply_env_overrides():
 
 
 _apply_env_overrides()
+
+
+# ---- 后台管理网页 ----
+def _admin_env():
+    import os as _o
+    raw = (_o.environ.get("ADMIN_PORT") or "").strip()
+    Config.ADMIN_PORT = int(raw) if raw.isdigit() else 8081
+    Config.ADMIN_TOKEN = (_o.environ.get("ADMIN_TOKEN") or "").strip()
+
+
+_admin_env()

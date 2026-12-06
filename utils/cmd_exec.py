@@ -24,7 +24,7 @@ from server.scene_data import get_session, get_verified_sessions
 import server.scene_data as scene_data
 import server.notice_sync as notice_sync
 import utils.db as db
-from utils import action_unlock, chat_expression, item_mgr, player_ability
+from utils import action_unlock, chat_expression, furniture_inventory, item_mgr, player_ability, quest_command
 from utils.pb_create import has_client_config, make_item
 from utils.pb_create import make_SceneDataNotice
 from network.remote_link import get_connected_servers
@@ -49,11 +49,14 @@ class _PythonConsole(code.InteractiveConsole):
 
 
 def cmd_exec(cmd: str, readfunc=None):
-    cmds = cmd.split(" ")
-    cmds[:] = [s for s in cmds if s != ""]
+    cmds = cmd.split()
+    if not cmds:
+        return
     match cmds[0]:
         case "give":  # give player_id/all item_id [num]
             give(cmds)
+        case "quest":
+            quest(cmds)
         case "firework":
             firework(cmds)  # firework id [dur_time] [start_time]
         case "time":
@@ -98,7 +101,7 @@ def give(cmds: list):
     """增发物品：材料累加，实例新增；已有角色和铭文保留养成，服装解锁染色槽。"""
     match = False
     target_session = []
-    if len(cmds) < 3:
+    if not 3 <= len(cmds) <= 4 or _give_args(cmds[2:]) is None:
         logger.warning("give player_id/all item_id/all [num]")
         return
     else:
@@ -120,6 +123,87 @@ def give(cmds: list):
             _give_to_player(session, cmds)
 
 
+def _positive_id(value):
+    return isinstance(value, str) and value.isascii() and value.isdecimal() and int(value) > 0
+
+
+def _give_args(parts):
+    if not 1 <= len(parts) <= 2:
+        return None
+    if parts[0] != "all" and not _positive_id(parts[0]):
+        return None
+    if len(parts) == 2 and not _positive_id(parts[1]):
+        return None
+    return ("all" if parts[0] == "all" else int(parts[0]), int(parts[1]) if len(parts) == 2 else 1)
+
+
+def _quest_args(parts):
+    if len(parts) != 2 or parts[1] not in ("0", "1"):
+        return None
+    if parts[0] != "all" and not _positive_id(parts[0]):
+        return None
+    return ("all" if parts[0] == "all" else int(parts[0]), parts[1] == "1")
+
+
+def quest(cmds):
+    """quest player_id/all quest_id/all 0/1，目标口径与give相同：在线玩家。"""
+    args = _quest_args(cmds[2:]) if len(cmds) == 4 else None
+    if args is None or (cmds[1] != "all" and not _positive_id(cmds[1])):
+        logger.warning("quest player_id/all quest_id/all 0/1")
+        return
+    rows = quest_command.quest_rows(args[0])
+    if not rows:
+        logger.warning("Quest configuration not found: %s", args[0])
+        return
+    target = cmds[1]
+    sessions = [session for session in get_session()
+                if target == "all" or session.player_id == int(target)]
+    if not sessions:
+        logger.warning("No matching players found.")
+        return
+    with db.player_scope(*(session.player_id for session in sessions)):
+        for session in sessions:
+            count = quest_command.apply(session, rows, args[1], all_quests=args[0] == "all")
+            logger.info("quest player=%s count=%s completed=%s", session.player_id, count, int(args[1]))
+
+
+def chat_command(session, text):
+    """聊天命令只修改发送者，返回状态及文本，由调用方私下反馈。"""
+    parts = text[1:].split()
+    status = StatusCode.StatusCode_BAD_REQ
+    message = "Commands: /give item_id/all [num]; /quest quest_id/all 0/1"
+    if parts and parts[0] == "give":
+        args = _give_args(parts[1:])
+        if args is None:
+            message = "Usage: /give item_id/all [num]"
+        else:
+            selector, count = args
+            item = next((row for row in res.get("Item", {}).get("item", {}).get("datas", ())
+                         if isinstance(row, dict) and row.get("i_d") == selector), None)
+            if selector != "all" and (item is None or not has_client_config(selector, item["new_bag_item_tag"])):
+                status = StatusCode.StatusCode_CFG_NOT_FOUND
+                message = "Item configuration not found."
+            else:
+                _give_to_player(session, ["give", session.player_id, selector, count])
+                status = StatusCode.StatusCode_OK
+                message = f"give {selector} {count}: OK"
+    elif parts and parts[0] == "quest":
+        args = _quest_args(parts[1:])
+        if args is None:
+            message = "Usage: /quest quest_id/all 0/1"
+        else:
+            selector, completed = args
+            rows = quest_command.quest_rows(selector)
+            if not rows:
+                status = StatusCode.StatusCode_CFG_NOT_FOUND
+                message = "Quest configuration not found."
+            else:
+                count = quest_command.apply(session, rows, completed, all_quests=selector == "all")
+                status = StatusCode.StatusCode_OK
+                message = f"quest {selector} {int(completed)}: OK ({count})"
+    return status, message
+
+
 def _give_to_player(session, cmds):
     chrs = []
     for i in res["Character"]["character"]["datas"]:
@@ -137,10 +221,11 @@ def _give_to_player(session, cmds):
                     tmp.main_item.item_id,
                     tmp.main_item.character,
                 )
-            elif tmp.main_item.item_tag == EBagItemTag.EBagItemTag_Fashion:
+            elif tmp.main_item.item_tag in (EBagItemTag.EBagItemTag_Fashion, EBagItemTag.EBagItemTag_PlayerExp):
                 tmp.CopyFrom(item_mgr.grant_single_item(
                     session.player_id, tmp.main_item.item_id,
                     1 if len(cmds) < 4 else cmds[3],
+                    session=session,
                 ))
             else:
                 if tmp.main_item.item_tag not in [
@@ -183,6 +268,7 @@ def _give_to_player(session, cmds):
                         instance_id,
                     )
         items_by_tag = {}
+        furniture_inventory.notify(session.player_id, items, session)
         for item in items:
             item_tag = item.main_item.item_tag
             if item_tag not in items_by_tag:
@@ -227,10 +313,11 @@ def _give_to_player(session, cmds):
                         tmp.main_item.item_id,
                         tmp.main_item.character,
                     )
-                elif tmp.main_item.item_tag == EBagItemTag.EBagItemTag_Fashion:
+                elif tmp.main_item.item_tag in (EBagItemTag.EBagItemTag_Fashion, EBagItemTag.EBagItemTag_PlayerExp):
                     tmp.CopyFrom(item_mgr.grant_single_item(
                         session.player_id, tmp.main_item.item_id,
                         1 if len(cmds) < 4 else cmds[3],
+                        session=session,
                     ))
                 else:
                     if tmp.main_item.item_tag not in [
@@ -269,6 +356,7 @@ def _give_to_player(session, cmds):
                             instance_id,
                         )
                 session.send(MsgId.PackNotice, rsp, 0)
+                furniture_inventory.notify(session.player_id, rsp.items, session)
                 if (tmp.main_item.WhichOneof("item") == "base_item"
                         and tmp.main_item.base_item.num > 0):
                     action_unlock.notify_granted(session.player_id, [tmp.main_item.item_id], session)
@@ -316,57 +404,24 @@ def set_time(cmds):
 
 
 def changeScenechannel(cmds):
-    match = False
-    target_session = []
-    if len(cmds) < 3:
+    if (not 3 <= len(cmds) <= 4 or (cmds[1] != "all" and not _positive_id(cmds[1]))
+            or not _positive_id(cmds[2]) or (len(cmds) == 4 and not _positive_id(cmds[3]))):
         logger.warning("tp player_id/all scene_id [channel_id]")
         return
-    else:
-        cmds = list(map(lambda x: int(x) if x.lstrip("+-").isdigit() else x, cmds))
-    for session in get_session():
-        if cmds[1] == "all":
-            target_session.append(session)
-            match = True
-        else:
-            if session.player_id == cmds[1]:
-                target_session.append(session)
-                match = True
-                break
-    if not match:
+    target_session = [session for session in get_session()
+                      if cmds[1] == "all" or session.player_id == int(cmds[1])]
+    if not target_session:
         logger.warning("No matching players found.")
         return
-
-    rsp = ChangeSceneChannelRsp()
-    rsp.status = StatusCode.StatusCode_OK
-    rsp.scene_id = cmds[2]
-    if len(cmds) > 3:
-        rsp.channel_label = cmds[3]
-    else:
-        rsp.channel_label = 0
-
-    for session in target_session:
-        session.send(MsgId.ChangeSceneChannelRsp, rsp, 0)
-
-        notice = ServerSceneSyncDataNotice()
-        notice.status = StatusCode.StatusCode_OK
-        d = notice.data.add()
-        d.player_id = session.player_id
-        sd = d.server_data.add()
-        sd.action_type = SceneActionType.SceneActionType_LEAVE
-        scene_data.up_scene_action(session.scene_id, session.channel_id, notice)
-
-        rsp = SceneDataNotice()
-        rsp.CopyFrom(make_SceneDataNotice(session))
-        session.send(MsgId.SceneDataNotice, rsp, 0)
-
-        notice = ServerSceneSyncDataNotice()
-        notice.status = StatusCode.StatusCode_OK
-        d = notice.data.add()
-        d.player_id = session.player_id
-        sd = d.server_data.add()
-        sd.action_type = SceneActionType.SceneActionType_ENTER
-        sd.player.CopyFrom(session.scene_player)
-        scene_data.up_scene_action(session.scene_id, session.channel_id, notice)
+    # 与客户端切场景共用校验、旧频道清理、目的地更新及完整场景快照。
+    from handlers.ChangeSceneChannel import Handler
+    from proto.net_pb2 import ChangeSceneChannelReq
+    request = ChangeSceneChannelReq(
+        scene_id=int(cmds[2]), channel_label=int(cmds[3]) if len(cmds) == 4 else 0,
+    )
+    with db.player_scope(*(session.player_id for session in target_session)):
+        for session in target_session:
+            Handler().handle(session, request.SerializeToString(), 0)
 
 
 def DungeonEnter(cmds):

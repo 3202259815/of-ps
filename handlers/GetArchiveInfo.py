@@ -21,7 +21,7 @@ class Handler(PacketHandler):
         rsp = GetArchiveInfoRsp()
         rsp.status = StatusCode.StatusCode_OK
         stored = db.get_archive_entry(session.player_id, req.key)
-        value = tutorial_state.archive_value(req.key, stored)
+        value = tutorial_state.archive_value(req.key, stored, session.player_id)
         if value != stored:
             db.set_archive_entry(session.player_id, req.key, value)
         if Config.SKIP_QUESTS and (

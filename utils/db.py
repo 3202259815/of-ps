@@ -3024,6 +3024,10 @@ def get_tutorial_count(player_id, tutorial_id):
     )
 
 
+def get_tutorial_ids(player_id):
+    return [row[0] for row in _rows("player_tutorials", ("tutorial_id",), {"player_id": player_id})]
+
+
 def get_unlocked_world_levels(player_id):
     return [row[0] for row in db.execute(
         "SELECT world_level FROM player_world_levels WHERE player_id=? ORDER BY world_level",

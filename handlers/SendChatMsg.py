@@ -16,7 +16,7 @@ from proto.net_pb2 import (
 from server.scene_data import up_chat_msg, in_scene
 
 import utils.db as db
-from utils import achieve_track
+from utils import achieve_track, cmd_exec
 from utils.res_loader import res
 
 
@@ -33,6 +33,19 @@ class Handler(PacketHandler):
         req.ParseFromString(data)
 
         rsp = SendChatMsgRsp()
+        if req.text.startswith("/"):
+            rsp.status, message = cmd_exec.chat_command(session, req.text)
+            notice = ChatMsgNotice(
+                status=StatusCode.StatusCode_OK,
+                type=ChatChannelType.ChatChannel_System,
+            )
+            notice.msg.player_id = 0
+            notice.msg.name = "system"
+            notice.msg.text = message
+            notice.msg.send_time = int(time.time() * 1000)
+            session.send(MsgId.ChatMsgNotice, notice, 0)
+            session.send(MsgId.SendChatMsgRsp, rsp, packet_id)
+            return
         if (req.type == ChatChannelType.ChatChannel_Default
                 and not in_scene(session, session.scene_id, session.channel_id)):
             rsp.status = StatusCode.StatusCode_BAD_REQ

@@ -29,6 +29,12 @@ class Handler(PacketHandler):
         req = ChangeSceneChannelReq()
         req.ParseFromString(data)
 
+        with scene_data.lock_channel_switch:
+            if not self._change_channel(session, req, packet_id):
+                return
+        self._sync_scene(session, packet_id)
+
+    def _change_channel(self, session, req, packet_id):
         # 定向加入他人频道: 先验目标可达性, 失败回 BAD_REQ + 场景/频道
         # 回显, 且不得产生离开广播
         target_sid = None
@@ -51,7 +57,7 @@ class Handler(PacketHandler):
         scene_id = target_sid.scene_id if target_sid is not None else req.scene_id
         channel_id = (
             target_sid.channel_id if target_sid is not None
-            else req.channel_label or session.player_id
+            else req.channel_label
         )
         scenes = {
             int(row["i_d"]) for row in table_rows("Scene", "scene")
@@ -61,6 +67,17 @@ class Handler(PacketHandler):
             rsp = ChangeSceneChannelRsp(status=StatusCode.StatusCode_CFG_NOT_FOUND)
             session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
             return
+        if not channel_id:
+            dungeon = getattr(session, "dungeon", None)
+            if dungeon and dungeon[0]:
+                rsp = ChangeSceneChannelRsp(status=StatusCode.StatusCode_BAD_REQ)
+                session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
+                return
+            channel_id = scene_data.hottest_channel(session, scene_id)
+            if channel_id is None:
+                rsp = ChangeSceneChannelRsp(status=StatusCode.StatusCode_SCENE_CHANNEL_IS_FULL)
+                session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
+                return
         # 公共频道不对应玩家；仅UID范围内的私人花园需要确认主人存在。
         if scene_id == 9999 and channel_id > 1000000 and not db.get_players_info(channel_id, "player_id"):
             owner_online = any(
@@ -73,10 +90,15 @@ class Handler(PacketHandler):
                 )
                 session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
                 return
+        preserve_position = target_sid is not None or scene_id == session.scene_id
         if target_sid is not None:
             target_pos, target_rot = Vector3(), Vector3()
             target_pos.CopyFrom(target_sid.scene_player.team.char1.pos)
             target_rot.CopyFrom(target_sid.scene_player.team.char1.rot)
+        elif scene_id == session.scene_id:
+            target_pos, target_rot = Vector3(), Vector3()
+            target_pos.CopyFrom(session.scene_player.team.char1.pos)
+            target_rot.CopyFrom(session.scene_player.team.char1.rot)
 
         scene_data.release_chair(session)
         # 向其他玩家广播离开事件
@@ -86,7 +108,7 @@ class Handler(PacketHandler):
         d.player_id = session.player_id
         sd = d.server_data.add()
         sd.action_type = SceneActionType.SceneActionType_LEAVE
-        scene_data.up_scene_action(session.scene_id, session.channel_id, notice)
+        scene_data.up_scene_action(session.scene_id, session.channel_id, notice, source=session)
 
         if scene_id == 9999:
             mail_rewards.settle_temp_pack(session)
@@ -104,13 +126,16 @@ class Handler(PacketHandler):
             dungeon_state.restore_abyss_team(session)
             session.scene_id, session.channel_id = scene_id, channel_id
             session.dungeon = [0, 0, 0, -1]
-            if target_sid is not None:
+            if preserve_position:
                 session.pos[scene_id] = target_pos
                 session.scene_player.team.char1.rot.CopyFrom(target_rot)
             session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
+        return True
+
+    def _sync_scene(self, session, packet_id):
         sync_player(session)
         event_quests.refresh_tasks(session, force=True)
-        achieve_track.report(session, "scene_enter", match=scene_id)
+        achieve_track.report(session, "scene_enter", match=session.scene_id)
         achieve_track.report(session, "channel_switch")
 
         # 更新场景
@@ -132,7 +157,7 @@ class Handler(PacketHandler):
             session.send(MsgId.ChatMsgRecordInitNotice, rsp2, packet_id)
 
         # 回花园时重放已放置角色，恢复座位上的角色显示。
-        if scene_id == 9999:
+        if session.scene_id == 9999:
             replay_placements(session)
 
         # 广播加入消息

@@ -14,7 +14,7 @@ class Handler(PacketHandler):
         req.ParseFromString(data)
 
         # 档案键值持久化于 archive_entries 表(GetArchiveInfo 读同一处)
-        value = tutorial_state.archive_value(req.key, req.value)
+        value = tutorial_state.archive_value(req.key, req.value, session.player_id)
         db.set_archive_entry(session.player_id, req.key, value)
 
         rsp = SetArchiveInfoRsp()

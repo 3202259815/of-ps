@@ -58,9 +58,14 @@ class Handler(PacketHandler):
                 session.send(MsgId.PackNotice, rsp1, 0)
             case 7:  # 退出染色
                 session.color_data[0] = None
+            case 8:  # GET_PLAYER_PREFER_CHANNEL_TYPE
+                rsp.ClearField("params")
+                rsp.params.add(int_value=db.get_hot_channel_skip(session.player_id))
             case 9:  # 登录时是否进入热门频道(0=进入,1=不进入), 存入玩家偏好
-                if req.params:
-                    db.set_hot_channel_skip(session.player_id, int(req.params[0].int_value))
+                if len(req.params) != 1 or req.params[0].int_value not in (0, 1):
+                    rsp.status = StatusCode.StatusCode_BAD_REQ
+                else:
+                    db.set_hot_channel_skip(session.player_id, req.params[0].int_value)
             case _:
                 logger.info("GenericGameA 未处理分支: %s", req.generic_msg_id)
         session.send(MsgId.GenericGameARsp, rsp, packet_id)

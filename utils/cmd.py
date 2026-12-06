@@ -159,6 +159,7 @@ def _prompt_loop():
                     if cmd == "help":
                         print(
                             "give player_id/all item_id/all [num]\n",
+                            "quest player_id/all quest_id/all 0/1\n",
                             "firework id [dur_time] [start_time]\n",
                             "time 1-86400\n",
                             "tp player_id/all scene_id [channel_id]\n",

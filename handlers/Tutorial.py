@@ -12,7 +12,7 @@ from proto.net_pb2 import (
 from config import Config
 import utils.db as db
 from utils import item_mgr
-from utils import achieve_track, quest_track
+from utils import achieve_track, quest_track, tutorial_state
 from utils.reward_resolver import resolve_reward
 
 
@@ -31,7 +31,7 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
 
         first_open_space_reward = (
-            not Config.SKIP_QUESTS
+            not tutorial_state.skipped(session.player_id)
             and req.tutorial_id == 9
             and db.try_claim(session.player_id, "tutorial_reward", "open_space")
         )
@@ -60,7 +60,7 @@ class Handler(PacketHandler):
             session.send(MsgId.PackNotice, notice, 0)
 
         if (
-            not Config.SKIP_QUESTS
+            not tutorial_state.skipped(session.player_id)
             and req.tutorial_id == 9
             and not db.get_quest(session.player_id, 100011)
         ):

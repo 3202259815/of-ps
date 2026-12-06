@@ -11,8 +11,13 @@ _TUTORIAL_IDS = (*range(1, 25), *range(100, 121), *range(122, 127), 144, 145)
 _ARCHIVE_KEYS = ("BeginnerGuideKey", "首次抽卡", "BlessingTreeTutotal", "回溯提示")
 
 
-def archive_value(key, value):
-    if not Config.SKIP_QUESTS:
+def skipped(player_id):
+    """全服跳过开关或该玩家执行过全部任务完成命令。"""
+    return Config.SKIP_QUESTS or db.has_claimed(player_id, "tutorial_skip", "all")
+
+
+def archive_value(key, value, player_id=None):
+    if not Config.SKIP_QUESTS and (player_id is None or not skipped(player_id)):
         return value
     if key.startswith("引导图片_"):
         return "已显示"
@@ -31,13 +36,17 @@ def archive_value(key, value):
     return value
 
 
-def complete_all(player_id):
-    if not Config.SKIP_QUESTS:
+def complete_all(player_id, force=False):
+    if not force and not skipped(player_id):
         return
     with db.player_scope(player_id):
-        db.complete_tutorials(player_id, _TUTORIAL_IDS)
+        if force:
+            db.try_claim(player_id, "tutorial_skip", "all")
+        tutorial_ids = set(_TUTORIAL_IDS)
+        tutorial_ids.update(db.get_tutorial_ids(player_id))
+        db.complete_tutorials(player_id, sorted(tutorial_ids))
         for key in _ARCHIVE_KEYS:
             stored = db.get_archive_entry(player_id, key)
-            value = archive_value(key, stored)
+            value = archive_value(key, stored, player_id)
             if value != stored:
                 db.set_archive_entry(player_id, key, value)

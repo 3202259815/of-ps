@@ -33,6 +33,34 @@ lock_chat_msg = threading.Lock()
 lock_session = threading.Lock()
 lock_rec_list = threading.Lock()
 lock_chair = threading.RLock()
+# 本服切频道的选址与落位必须串行，避免多人同时抢到第 50 个位置。
+lock_channel_switch = threading.RLock()
+
+
+def hottest_channel(session, scene_id: int) -> Optional[int]:
+    """调用方持切频道锁；选加入后至多 50 人的最热频道，无空位则开公共频道。"""
+    players = defaultdict(set)
+    if (in_scene(session, scene_id, session.channel_id) and session.channel_id
+            and not (scene_id == 9999 and session.channel_id > 1000000)):
+        players[session.channel_id]
+    for other in get_session():
+        if (other.player_id == session.player_id
+                or not in_scene(other, scene_id, other.channel_id)
+                or not other.channel_id):
+            continue
+        # 花园的 UID 频道属于私人空间，不纳入热门推荐。
+        if scene_id == 9999 and other.channel_id > 1000000:
+            continue
+        players[other.channel_id].add(other.player_id)
+    candidates = [channel for channel, members in players.items() if len(members) < 50]
+    if candidates:
+        return min(candidates, key=lambda channel: (
+            -len(players[channel]),
+            0 if (scene_id, channel) == (session.scene_id, session.channel_id) else 1,
+            channel,
+        ))
+    # 已有频道全满或场景无人时，使用最小的空公共频道号。
+    return next((channel for channel in range(1, 100000) if channel not in players), None)
 
 
 def fashion_chair_owner(chair_id):

@@ -12,9 +12,7 @@ class OAuthHandler:
                 path=str(file_path),
                 media_type="text/html",
                 headers={
-                    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
-                    "Pragma": "no-cache",
-                    "Expires": "0",
+                    "Cache-Control": "private, max-age=0, must-revalidate",
                 },
             )
         return Response(content="OAuth page not found", status_code=404)

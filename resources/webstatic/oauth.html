@@ -19,21 +19,25 @@
 <body>
   <div class="box">
     <h2>Login</h2>
+    <form id="loginForm" action="/api/login" method="post" autocomplete="on">
     <label for="username">Account</label>
-    <input id="username" placeholder="UID, player name, or account" autocomplete="username">
+    <input id="username" name="username" placeholder="UID, player name, or account" autocomplete="username">
     <label for="password">Password</label>
-    <input id="password" type="password" placeholder="Password" autocomplete="current-password">
+    <input id="password" name="password" type="password" placeholder="Password" autocomplete="current-password">
     <p class="small">If no password is set, the password you enter will be saved.</p>
     <div class="row">
       <input id="remember" type="checkbox">
       <label for="remember" class="small">Remember password</label>
     </div>
-    <button id="loginBtn">Log in</button>
+    <button id="loginBtn" type="submit">Log in</button>
+    </form>
 
     <div id="status" class="msg" aria-live="polite"></div>
   </div>
 
   <script>
+    const credentialKeys = ['localUserName', 'localUserPassword', 'localRememberPassword'];
+
     function setLocalStorage(key, val){
       try {
         if (val === undefined || val === null) {
@@ -44,12 +48,34 @@
       } catch (e) {
         console.error('setLocalStorage error', e);
       }
+      // Some embedded login browsers disable DOM storage. Keep a persistent
+      // fallback scoped to the two login pages, without sending it to the API.
+      if (credentialKeys.includes(key)) {
+        const age = val === undefined || val === null ? 0 : 365 * 24 * 60 * 60;
+        const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+        try {
+          for (const path of ['/open/oauth', '/openapi/oauth']) {
+            document.cookie = key + '=' + encodeURIComponent(val == null ? '' : String(val))
+              + '; Path=' + path + '; Max-Age=' + age + '; SameSite=Lax' + secure;
+          }
+        } catch (e) {
+          console.error('Credential cookie storage is unavailable', e);
+        }
+      }
     }
     function getLocalStorage(key){
       try {
-        return window.localStorage.getItem(key);
+        const value = window.localStorage.getItem(key);
+        if (value !== null) return value;
       } catch (e) {
         console.error('getLocalStorage error', e);
+      }
+      try {
+        const prefix = key + '=';
+        const cookie = document.cookie.split(';').map(value => value.trim())
+          .find(value => value.startsWith(prefix));
+        return cookie ? decodeURIComponent(cookie.slice(prefix.length)) : null;
+      } catch (e) {
         return null;
       }
     }
@@ -71,15 +97,19 @@
       const rememberEl = document.getElementById('remember');
       const statusEl = document.getElementById('status');
       const loginBtn = document.getElementById('loginBtn');
+      const loginForm = document.getElementById('loginForm');
 
-      // Remember the password by default.
-      rememberEl.checked = true;
+      rememberEl.checked = getLocalStorage('localRememberPassword') !== 'false';
 
       // Restore saved credentials.
       const savedUser = getLocalStorage('localUserName');
       const savedPass = getLocalStorage('localUserPassword');
       if (savedUser) usernameEl.value = savedUser;
-      if (savedPass) passwordEl.value = savedPass;
+      if (rememberEl.checked && savedPass) passwordEl.value = savedPass;
+      rememberEl.addEventListener('change', function(){
+        setLocalStorage('localRememberPassword', rememberEl.checked);
+        if (!rememberEl.checked) setLocalStorage('localUserPassword', null);
+      });
 
       function showMessage(text, isError) {
         statusEl.textContent = text || '';
@@ -87,7 +117,8 @@
         statusEl.classList.toggle('msg', !isError);
       }
 
-      loginBtn.addEventListener('click', function(){
+      loginForm.addEventListener('submit', function(event){
+        event.preventDefault();
         const username = (usernameEl.value || '').trim();
         const password = passwordEl.value || '';
 
@@ -130,9 +161,10 @@
               try {
                 const params = parseQueryParams(data.successUrl);
                 if (params.authToken) setLocalStorage('localAuthToken', params.authToken);
-                if (params.username) setLocalStorage('localUserName', params.username);
+                setLocalStorage('localUserName', username);
                 // Save or remove the password according to the preference.
-                if (document.getElementById('remember').checked) {
+                setLocalStorage('localRememberPassword', rememberEl.checked);
+                if (rememberEl.checked) {
                   setLocalStorage('localUserPassword', password);
                 } else {
                   setLocalStorage('localUserPassword', null);

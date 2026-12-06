@@ -48,6 +48,8 @@ def resource_info(params=None):
     platform = params.get("os", "").lower()
     account_type = params.get("accounttype", "").lower()
     version = params.get("version", "")
+    if version and not _VERSION.fullmatch(version):
+        raise HTTPException(status_code=400, detail="Invalid client resource version")
     base = version.split("_", 1)[0]
     platforms = data.get("Platforms", {})
     platform_versions = platforms.get(platform, {}) if isinstance(platforms, dict) else {}
@@ -58,17 +60,8 @@ def resource_info(params=None):
     if selected is None:
         versions = data.get("VersionMap", {})
         selected = versions.get(base) if isinstance(versions, dict) else None
-    if selected is None and not version:
-        selected = profile.get("currentVersion", data.get("currentVersion"))
     if selected is None:
-        # 未收录的包沿用它自身的资源代际，不能混发另一个平台的默认版本。
-        hot = params.get("version2", "")
-        if "_" in hot and hot.startswith(base + "_"):
-            selected = hot
-        elif _VERSION.fullmatch(base) and _VERSION.fullmatch(hot) and "_" not in hot:
-            selected = base + "_" + hot
-        else:
-            selected = version
+        selected = profile.get("currentVersion", data.get("currentVersion"))
     if not isinstance(selected, str) or not _VERSION.fullmatch(selected):
         raise HTTPException(status_code=400, detail="Invalid client resource version")
     return {

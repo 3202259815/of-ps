@@ -90,6 +90,16 @@ async def auto_login(request: Request):
     return JSONResponse(await quick_sdk.auto_login(request))
 
 
+@app.post("/v1/auth/getUserInfo")
+async def sdk_user_info(request: Request):
+    return JSONResponse(await quick_sdk.user_info(request), headers={"timestamp": str(int(time.time()))})
+
+
+@app.post("/v2/users/checkLogin")
+async def sdk_check_login(request: Request):
+    return JSONResponse(await quick_sdk.check_login(request))
+
+
 @app.post("/dispatch/client_hot_update")
 async def route_client_hot_update(request: Request):
     return JSONResponse(DispatchHandler.hot_update(await request_params(request)))
@@ -164,6 +174,12 @@ async def online_heartbeat():
     )
 
 
+@app.post("/v1/auth/asyUonline")
+async def sdk_online_heartbeat():
+    # QuickGame LoginManager 每分钟 POST；HttpRequest<String> 读取 SDK 成功信封。
+    return JSONResponse({"result": True, "data": "success", "error": {"id": 0, "message": ""}})
+
+
 @app.post("/openCenter/setGameRoleInfo")
 async def set_game_role_info():
     return JSONResponse({"code": 0})
@@ -191,7 +207,8 @@ async def open_oauth():
 
 @app.post("/api/login")
 async def api_login(login: LoginRequest):
-    user = db.get_sdk_user_info(login.username, login.password)
+    username = login.username.strip()
+    user = db.get_sdk_user_info(username, login.password) if username and login.password.strip() else None
     if not user:
         return JSONResponse(
             {"success": False, "msg": "Invalid account or password. Try your UID if player names are duplicated."}, status_code=200
@@ -201,18 +218,14 @@ async def api_login(login: LoginRequest):
     username = user["username"]
     user_token = user["user_token"]
 
-    # The Steam patch rejects unnamed characters; use the account name at creation.
+    # 账号名不受角色昵称长度限制；超长账号仍可注册并使用默认角色名。
     player_id = db.get_player_id(user["id"])
-    if not db.get_players_info(player_id, "player_name")[0]:
-        if not username or len(username.encode("utf-8")) > 48:
-            return JSONResponse(
-                {"success": False, "msg": "Username must be between 1 and 48 bytes."}
-            )
-        if db.get_player_name_exists(username):
-            return JSONResponse(
-                {"success": False, "msg": "Username is already used as a player name."}
-            )
-        db.set_players_info(player_id, "player_name", username)
+    with db.player_scope(player_id):
+        if not db.get_players_info(player_id, "player_name")[0]:
+            name = username
+            if len(name.encode("utf-8")) > 48 or db.get_player_name_exists(name):
+                name = f"p{player_id}"
+            db.set_players_info(player_id, "player_name", name)
 
     success_url = "/loginSuccess.html?" + urlencode(
         {

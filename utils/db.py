@@ -263,10 +263,13 @@ class db_result:
 
 
 class db_warp:
-    __slots__ = ("_conn", "_rw_lock", "_executor", "_ready")
+    __slots__ = ("_conn", "_rw_lock", "_executor", "_ready", "_db_path", "_in_memory")
 
     def __init__(self, conn, max_workers=16):
         self._conn = conn
+        # 保存目标属于已打开的连接，不能被之后的全局配置变更重定向。
+        self._db_path = os.path.abspath(Config.DB_PATH)
+        self._in_memory = Config.IN_MEMORY
         # 完整载入、建表及内存态恢复成功后才允许保存。
         self._ready = False
         # SIGTERM可能打断同线程数据库操作，组合操作也会调用execute，必须可重入。
@@ -329,8 +332,8 @@ class db_warp:
             if self._conn is None or not self._ready:
                 return
             self._conn.commit()
-            if Config.IN_MEMORY:
-                disk = sqlite3.connect(Config.DB_PATH, check_same_thread=False)
+            if self._in_memory:
+                disk = sqlite3.connect(self._db_path, check_same_thread=False)
                 self._conn.backup(disk)
                 disk.commit()
                 disk.close()
@@ -533,19 +536,26 @@ def init_player(player_id):
     # 初始化空间收集物, 没有就是未收集
 
     # 一封欢迎邮件
+    mail = make_welcome_mail()
+    set_mail(player_id, mail.mail_id, mail.SerializeToString())
+    tutorial_state.complete_all(player_id)
+
+
+def make_welcome_mail(mail_id=1, items=None):
+    """新号与抓包导入共用欢迎邮件文案；调用方可指定初始附件。"""
     mail = MailBriefData()
-    mail.mail_id = 1
+    mail.mail_id = mail_id
     mail.sender = "aac"
     mail.content_type = MailContentType.MailContentType_TEXT
     mail.send_time = int(time.time())
     mail.title = "of-ps"
     mail.content = 'This project is open source under the AGPL. Repository: <color=#66ccff><b><link="https://github.com/byzp/of-ps">https://github.com/byzp/of-ps</link></b></color>. If you find it useful, please give it a star.\n\n'
     mail.overdue_day = 3650
-    tmp = mail.items.add()
-    tmp.item_id = 108
-    tmp.num = 1488891
-    set_mail(player_id, 1, mail.SerializeToString())
-    tutorial_state.complete_all(player_id)
+    for item_id, count in (((108, 1488891),) if items is None else items):
+        tmp = mail.items.add()
+        tmp.item_id = item_id
+        tmp.num = count
+    return mail
 
 
 def verify_sdk_user_info(user_id, login_token):
@@ -630,30 +640,35 @@ def get_sdk_user_info(username, password, *, password_is_md5=False):
     if targets:
         return _authenticate_sdk_target(targets, password)
     auth_token = secrets.token_hex(16)
-    user_id = db.execute(
-        "SELECT MAX(COALESCE((SELECT MAX(id) FROM users),1000000),"
-        "COALESCE((SELECT MAX(player_id) FROM players),1000000))+1"
-    ).fetchone()[0]
+    user_id = _next_sdk_user_id()
     db.execute("INSERT INTO users(id,username,password,user_token) VALUES(?,?,?,?)",
                (user_id, username, password, auth_token))
     return {"id": user_id, "username": username, "user_token": auth_token, "is_new": True}
 
 
+def _next_sdk_user_id():
+    """网页及 SDK 注册共用 UID 空间，避开尚无账号的导入玩家。"""
+    return db.execute(
+        "SELECT MAX(1000000,COALESCE((SELECT MAX(id) FROM users),0),"
+        "COALESCE((SELECT MAX(player_id) FROM players),0))+1"
+    ).fetchone()[0]
+
+
 @operation
 def get_phone_sdk_user_info(phone, password):
-    """UID/昵称按密码登录；未命中玩家的手机号沿用独立测试账号。"""
+    """UID/昵称按密码登录或注册；11 位手机号沿用独立测试账号。"""
     if not phone or not password:
         return None
     targets = _sdk_login_targets(phone, players_only=True)
     if targets:
         return _authenticate_sdk_target(targets, hashlib.md5(password.encode("utf-8")).hexdigest())
     if len(phone) != 11 or not phone.isascii() or not phone.isdecimal():
-        return None
+        return get_sdk_user_info(phone, password)
     username = f"phone:{phone}"
     created = db.execute(
-        "INSERT INTO users (username,password,user_token) VALUES (?,?,?) "
+        "INSERT INTO users (id,username,password,user_token) VALUES (?,?,?,?) "
         "ON CONFLICT(username) DO NOTHING",
-        (username, secrets.token_hex(32), secrets.token_hex(16)),
+        (_next_sdk_user_id(), username, secrets.token_hex(32), secrets.token_hex(16)),
     ).rowcount
     row = db.execute(
         "SELECT id,user_token FROM users WHERE username=?", (username,),

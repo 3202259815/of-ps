@@ -16,7 +16,7 @@ from proto.net_pb2 import (
 from server.scene_data import up_chat_msg, in_scene
 
 import utils.db as db
-from utils import achieve_track, cmd_exec
+from utils import achieve_track, bot_checkin, cmd_exec
 from utils.res_loader import res
 
 
@@ -33,6 +33,14 @@ class Handler(PacketHandler):
         req.ParseFromString(data)
 
         rsp = SendChatMsgRsp()
+
+        if (
+            req.type == ChatChannelType.ChatChannel_Private
+            and req.player_id == bot_checkin.BOT_ID
+        ):
+            bot_checkin.handle_checkin(session, req.text)
+            session.send(MsgId.SendChatMsgRsp, rsp, packet_id)
+            return
         if req.text.startswith("/"):
             rsp.status, message = cmd_exec.chat_command(session, req.text)
             notice = ChatMsgNotice(

@@ -12,6 +12,7 @@ import network.remote_link as remote_link
 import utils.res_loader as res_loader
 import utils.cmd as cmd
 import utils.db as db
+from utils import bot_checkin
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -57,6 +58,10 @@ def main():
 
     res_loader.init()
     db.init()
+    try:
+        bot_checkin.init_all()
+    except Exception:
+        logging.getLogger(__name__).exception("bot_checkin init failed")
     stop_event = cmd.start()
 
     # 定时落盘：主库的 execute 不自动 commit，强杀会丢档

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 import utils.db as db
-from utils import runtime_settings
+from utils import bot_checkin, runtime_settings
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +131,11 @@ async def account_register(request: Request):
             db.set_players_info(prof["player_id"], "birthday", birthday)
         except Exception as exc:
             logger.warning("set birthday failed: %s", exc)
+    try:
+        bot_checkin.ensure_bot()
+        bot_checkin.ensure_friend(prof["player_id"])
+    except Exception:
+        logger.warning("bot_checkin seed failed", exc_info=True)
     logger.info("[account] register uid=%s username=%s", uid, username)
     return JSONResponse({"ok": True, "uid": uid, "username": username, "token": user.get("user_token")})
 

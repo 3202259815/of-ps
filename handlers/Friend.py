@@ -6,6 +6,7 @@ from proto.net_pb2 import FriendReq, FriendRsp, StatusCode
 
 import utils.db as db
 from utils.pb_create import make_PlayerBriefInfo
+from utils import bot_checkin
 
 
 @packet_handler(MsgId.FriendReq)
@@ -13,6 +14,9 @@ class Handler(PacketHandler):
     def handle(self, session, data: bytes, packet_id: int):
         req = FriendReq()
         req.ParseFromString(data)
+
+        bot_checkin.ensure_bot()
+        bot_checkin.ensure_friend(session.player_id)
 
         rsp = FriendRsp()
         rsp.status = StatusCode.StatusCode_OK

@@ -27,6 +27,7 @@ from proto.net_pb2 import (
     GMRecommendChannelNotice,
 )
 import utils.db as db
+from utils import bot_checkin
 from config import Config
 from utils.res_loader import res
 from utils.pb_create import make_SceneDataNotice, make_ScenePlayer, make_Quest
@@ -208,6 +209,12 @@ class Handler(PacketHandler):
 
         rsp = PrivateChatOfflineNotice()
         rsp.status = StatusCode.StatusCode_OK
+        try:
+            bot_checkin.ensure_bot()
+            bot_checkin.ensure_friend(session.player_id)
+        except Exception:
+            pass
+
         session.send(MsgId.PrivateChatOfflineNotice, rsp, 0)
 
         activity_state.send_login_notices(session)

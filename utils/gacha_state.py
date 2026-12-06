@@ -82,9 +82,9 @@ def extra_rewards(item_id, duplicate, star=0):
         if not duplicate:
             return []
         rewards = [(107, 500)]
-        dust = character_shards.gacha_dust(item_id, star)
-        if dust:
-            return rewards + [(Config.FULL_STAR_DUST_ITEM_ID, dust)]
+        reward = character_shards.gacha_reward(item_id, star)
+        if reward is not None:
+            return rewards + [reward]
         kind = "Character_"
         stars = find_row("Character", "character_star", item_id)
         levels = stars.get("star_info") if stars else None

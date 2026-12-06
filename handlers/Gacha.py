@@ -88,7 +88,7 @@ class Handler(PacketHandler):
                 item = rsp.items.add()
                 owned = db.get_characters(session.player_id, reward)
                 character = Character.FromString(owned[0]) if owned else None
-                full_star = character is not None and character_shards.gacha_dust(reward, character.star) > 0
+                full_star = character is not None and character_shards.is_full_star(character)
                 if full_star:
                     character_shards.convert_fragments(session.player_id, character, pack_notice=pack)
                     duplicate = True

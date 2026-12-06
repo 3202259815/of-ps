@@ -8,10 +8,11 @@ from proto.net_pb2 import (
     PackNotice,
     ItemDetail,
     EBagItemTag,
+    Character,
 )
 from config import Config
 import utils.db as db
-from utils import achieve_track, gacha_state, item_mgr, world_level
+from utils import achieve_track, character_shards, gacha_state, item_mgr, world_level
 from utils.pb_create import _box_equipment_level
 
 
@@ -85,10 +86,20 @@ class Handler(PacketHandler):
             duplicate = False
             if meta.get("new_bag_item_tag") == EBagItemTag.EBagItemTag_Card:
                 item = rsp.items.add()
-                duplicate = item_mgr.grant_character(
-                    session.player_id, reward, item, pack_notice=pack, repeat_num=3
-                )
-                if duplicate:
+                owned = db.get_characters(session.player_id, reward)
+                character = Character.FromString(owned[0]) if owned else None
+                full_star = character is not None and character_shards.gacha_dust(reward, character.star) > 0
+                if full_star:
+                    character_shards.convert_fragments(session.player_id, character, pack_notice=pack)
+                    duplicate = True
+                    item.main_item.item_id = reward
+                    item.main_item.item_tag = EBagItemTag.EBagItemTag_Card
+                    item.main_item.character.CopyFrom(character)
+                else:
+                    duplicate = item_mgr.grant_character(
+                        session.player_id, reward, item, pack_notice=pack, repeat_num=3
+                    )
+                if duplicate and not full_star:
                     # 重复角色同步实际碎片；展示消息随后还原角色本体。
                     pack.items.add().CopyFrom(item)
                     fragment = ItemDetail()

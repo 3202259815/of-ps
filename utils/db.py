@@ -852,6 +852,16 @@ def set_garden_info(
     )
 
 
+def get_stamina_recovery(player_id):
+    return dict(_rows("stamina_recovery", ("item_id", "recover_time_ms"),
+                      {"player_id": player_id}))
+
+
+def set_stamina_recovery(player_id, item_id, recover_time_ms):
+    _put("stamina_recovery", {"player_id": player_id, "item_id": item_id},
+         {"recover_time_ms": recover_time_ms})
+
+
 def get_characters(player_id, character_id=None) -> list:
     """获取玩家角色信息"""
     chrs = []
@@ -993,6 +1003,11 @@ def del_item_detail(
             instance_id,
         ),
     )
+
+
+def delete_stack_items(player_id, item_ids):
+    _delete_many("items", {"player_id": player_id}, ("item_id",),
+                 ((item_id,) for item_id in item_ids))
 
 
 def get_month_card_over_due_time(player_id):

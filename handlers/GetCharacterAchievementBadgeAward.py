@@ -9,7 +9,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils import item_mgr
+from utils import achieve_track, character_achievement, item_mgr
 
 """
 # 角色成就徽章领奖 1485 1486
@@ -54,12 +54,22 @@ class Handler(PacketHandler):
 
         chr = Character()
         chr.ParseFromString(characters[0])
-        if req.achievement_id in chr.rewarded_achievement_id_lst or not db.try_claim(
-            session.player_id,
-            "chr_badge",
-            f"{req.character_id}:{req.achievement_id}",
-        ):
+        character_achievement.restore_rewards(session.player_id, chr)
+        if req.achievement_id in chr.rewarded_achievement_id_lst:
             rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
+            rsp.rewarded_achievement_id_lst.extend(chr.rewarded_achievement_id_lst)
+            session.send(MsgId.GetCharacterAchievementBadgeAwardRsp, rsp, packet_id)
+            return
+
+        character_achievement.sync_progress(session, req.character_id)
+        target = achieve_track.target_of(req.achievement_id)
+        if target is None or achieve_track.progress(session.player_id, req.achievement_id) < target:
+            rsp.status = StatusCode.StatusCode_FAIL
+            session.send(MsgId.GetCharacterAchievementBadgeAwardRsp, rsp, packet_id)
+            return
+        if not db.try_claim(session.player_id, "chr_badge", f"{req.character_id}:{req.achievement_id}"):
+            rsp.status = StatusCode.StatusCode_REPEAT_GET_REWARD
+            character_achievement.restore_rewards(session.player_id, chr)
             rsp.rewarded_achievement_id_lst.extend(chr.rewarded_achievement_id_lst)
             session.send(MsgId.GetCharacterAchievementBadgeAwardRsp, rsp, packet_id)
             return

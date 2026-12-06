@@ -40,6 +40,10 @@ class Handler(PacketHandler):
                 for info in group.get("achieve_quest_group_info") or ()
                 if isinstance(info, dict) and info.get("achieve_condition_i_d")
             ]
+            claimed = {int(key) for key in db.get_claimed(session.player_id, "achieve_one")}
+            rsp.current_group_achieve_info.rewarded_achieve_id_lst.extend(
+                achieve_id for achieve_id in achieve_ids if achieve_id in claimed
+            )
             achieve_track.sync_scoped_progress(session, achieve_ids)
             for achieve_id, finish_time in db.get_achievement_finish_times(
                 session.player_id, achieve_ids

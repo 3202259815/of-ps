@@ -65,6 +65,14 @@ CREATE TABLE IF NOT EXISTS items (
     FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS stamina_recovery (
+    player_id INTEGER NOT NULL,
+    item_id INTEGER NOT NULL CHECK(item_id IN (10,11)),
+    recover_time_ms INTEGER NOT NULL,
+    PRIMARY KEY (player_id, item_id),
+    FOREIGN KEY(player_id) REFERENCES players(player_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS items_s (
     player_id INTEGER NOT NULL,
     instance_id INTEGER NOT NULL,

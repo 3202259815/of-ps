@@ -11,6 +11,7 @@ from proto.net_pb2 import (
     StatusCode,
 )
 import utils.db as db
+from utils import character_achievement
 
 
 @packet_handler(MsgId.GetCharacterAchievementListReq)
@@ -19,6 +20,7 @@ class Handler(PacketHandler):
         req = GetCharacterAchievementListReq()
         req.ParseFromString(data)
         chr_id = req.character_id
+        character_achievement.sync_progress(session, chr_id)
 
         rsp = GetCharacterAchievementListRsp()
         rsp.status = StatusCode.StatusCode_OK
@@ -42,6 +44,7 @@ class Handler(PacketHandler):
 
             c = PbChar()
             c.ParseFromString(chars[0])
+            character_achievement.restore_rewards(session.player_id, c)
             rsp.rewarded_id_lst.extend(c.reward_index_lst)
             rsp.has_rewarded_ids.extend(c.rewarded_achievement_id_lst)
             rsp.is_unlocked_payment = c.is_unlock_payment

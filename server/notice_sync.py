@@ -38,7 +38,7 @@ from server.scene_data import (
     up_scene_action,
 )
 import utils.db as db
-from utils import weather, mail_rewards, abyss_rank, character_birthday
+from utils import weather, mail_rewards, abyss_rank, character_birthday, stamina
 from utils.res_loader import res
 
 logger = logging.getLogger(__name__)
@@ -320,47 +320,6 @@ def notice_sync_loop():
             time.sleep(wait_time)
 
 
-# 体力恢复节奏 = GlobalConfig.Player_Recover_Vitality_Second(600秒/点);
-_vit_tick = False
-
-
-def _stamina_caps(level):
-    """按玩家等级查 Level.player_level 的体力/精力上限, 表缺失兜底 150/800"""
-    for e in res["Level"]["player_level"]["datas"]:
-        if e["i_d"] == level:
-            return (
-                e.get("player_vitality", Config.VITALITY_MAX_FALLBACK),
-                e.get("player_energy", Config.ENERGY_MAX_FALLBACK),
-            )
-    return Config.VITALITY_MAX_FALLBACK, Config.ENERGY_MAX_FALLBACK
-
-
 def _stamina_sync(session_list):
-    global _vit_tick
-    _vit_tick = not _vit_tick
-    vitality_add = 1 if _vit_tick else 0
     for session in session_list:
-        _recover_stamina(session, vitality_add)
-
-
-def _recover_stamina(session, vitality_add):
-    with db.player_scope(session.player_id):
-        if not session.running or not session.logged_in:
-            return
-        row = db.get_players_info(session.player_id, "level")
-        vit_cap, energy_cap = _stamina_caps(row[0] if row else 0)
-        pack = PackNotice(status=StatusCode.StatusCode_OK)
-        for item_id, add, cap in ((10, vitality_add, vit_cap), (11, 5, energy_cap)):
-            item_b = db.get_item_detail(session.player_id, item_id)
-            if not item_b:
-                continue  # 从未持有则不自然恢复
-            item = pack.items.add()
-            item.ParseFromString(item_b)
-            num = item.main_item.base_item.num
-            new_num = min(num + add, cap) if num < cap else num
-            if new_num != num:
-                item.main_item.base_item.num = new_num
-                db.set_item_detail(session.player_id, item.SerializeToString(), item_id)
-        # 玩家锁覆盖入队，避免较旧恢复总量晚于后续扣除通知。
-        if pack.items:
-            session.send(MsgId.PackNotice, pack, 0)
+        stamina.sync_session(session)

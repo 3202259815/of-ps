@@ -14,9 +14,11 @@ from proto.net_pb2 import (
     StatusCode,
 )
 from network.msg_id import MsgId
+from server import scene_data
 
 import utils.db as db
 from utils import achieve_track, action_unlock, chat_expression, player_ability, player_effects
+from utils import furniture_inventory, stamina
 from utils import pb_create
 from utils.res_loader import res
 
@@ -45,6 +47,8 @@ def _load(player_id, item_id):
 
 def get_num(player_id, item_id):
     """当前持有数量"""
+    if item_id in (Config.VITALITY_ITEM_ID, Config.ENERGY_ITEM_ID):
+        stamina.sync_player(player_id)
     raw = db.get_item_detail(player_id, item_id)
     if not raw:
         return 0
@@ -223,16 +227,21 @@ def _unlock_outfit_schemes(detail, count):
         schemes.add(scheme_index=len(schemes), is_un_lock=True)
 
 
-def grant_single_item(player_id, item_id, num=1, pack_notice=None, rsp_items=None, *, equipment_level=None):
+def grant_single_item(player_id, item_id, num=1, pack_notice=None, rsp_items=None, *, equipment_level=None, session=None):
     """礼包/商店等奖励的安全发放入口:
     可堆叠物品合并入背包; 实例类(武器/映像/防具等)新分配 instance_id 单独落库。"""
     with db.player_scope(player_id):
-        return _grant_single_item(player_id, item_id, num, pack_notice, rsp_items, equipment_level)
+        return _grant_single_item(player_id, item_id, num, pack_notice, rsp_items, equipment_level, session)
 
 
-def _grant_single_item(player_id, item_id, num, pack_notice, rsp_items, equipment_level):
+def _grant_single_item(player_id, item_id, num, pack_notice, rsp_items, equipment_level, session):
     detail = ItemDetail()
     with player_lock(player_id):
+        if item_id in (Config.VITALITY_ITEM_ID, Config.ENERGY_ITEM_ID):
+            if pack_notice is None:
+                stamina.sync_player(player_id)
+            else:
+                stamina.recover(player_id, pack_notice=pack_notice)
         raw = db.get_item_detail(player_id, item_id)
         if raw:
             detail.ParseFromString(raw)
@@ -275,6 +284,8 @@ def _grant_single_item(player_id, item_id, num, pack_notice, rsp_items, equipmen
             total.CopyFrom(detail)
             total.main_item.is_new = gained_new
             pack_notice.items.add().CopyFrom(total)
+    if item_id == 1:
+        _add_player_exp(player_id, num, session)
     if _tag_of(item_id) == EBagItemTag.EBagItemTag_Expression:
         chat_expression.notify_granted(player_id, [item_id])
     if num > 0 and _tag_of(item_id) == EBagItemTag.EBagItemTag_UnlockAbilityItem:
@@ -282,7 +293,23 @@ def _grant_single_item(player_id, item_id, num, pack_notice, rsp_items, equipmen
     if num > 0:
         action_unlock.notify_granted(player_id, [item_id])
         player_effects.items_changed(player_id, [item_id])
+    furniture_inventory.notify(player_id, [detail])
     return detail
+
+
+def _add_player_exp(player_id, amount, session=None):
+    """锁内结算玩家经验；离线照常升级，在线仅向本人同步等级和级内经验。"""
+    if amount <= 0:
+        return
+    level, exp = db.add_player_exp(player_id, amount)
+    if session is None:
+        session = next((target for target in scene_data.get_session()
+                        if target.player_id == player_id and not getattr(target, "remote", False)), None)
+    if session is None or session.player_id != player_id or getattr(session, "remote", False):
+        return
+    notice = PlayerLevelExpNotice(status=StatusCode.StatusCode_OK, level=level, exp=exp)
+    session.send(MsgId.PlayerLevelExpNotice, notice, 0)
+    achieve_track.report(session, "player_level", level=level)
 
 
 _character_ids = None
@@ -301,7 +328,7 @@ def grant_items(
     rsp_items:    Rsp 中的 repeated ItemDetail, 每条填 num=本次获得数量(展示用)
     pack_notice:  PackNotice, items 填叠加后的背包总量(同步背包用);
                   传 None 且给了 session 时自动构造并 session.send(PackNotice)
-    session:      仅用于自动推送 PackNotice
+    session:      推送库存、经验及解锁通知，并报告成就事件；不影响经验落库
     unlock_function_ids: None 表示按 reward_list 中的 PlayerUnlock 道具自动
                          开启功能；传入序列时只开启该序列(用于初始教程
                          奖励中同时存在“道具已发放但功能不新增”的条目)
@@ -372,12 +399,17 @@ def _grant_items(player_id, reward_list, rsp_items, pack_notice, session, unlock
                 )
             continue
         stackables.append((item_id, num))
-    level_exp = None
+    exp_gain = 0
     with player_lock(player_id):
+        if any(item_id in (Config.VITALITY_ITEM_ID, Config.ENERGY_ITEM_ID)
+               for item_id, num in stackables):
+            if pack_notice is None:
+                stamina.sync_player(player_id)
+            else:
+                stamina.recover(player_id, pack_notice=pack_notice)
         for item_id, num in stackables:
-            # 玩家经验(1): 同步入玩家等级并推送 PlayerLevelExpNotice
-            if item_id == 1 and session is not None:
-                level_exp = db.add_player_exp(player_id, num)
+            if item_id == 1:
+                exp_gain += num
             detail = _load(player_id, item_id)
             gained_new = detail.main_item.is_new
             if detail.main_item.WhichOneof("item") == "base_item":
@@ -393,13 +425,7 @@ def _grant_items(player_id, reward_list, rsp_items, pack_notice, session, unlock
                 rsp_items.add().CopyFrom(gain)
             if pack_notice is not None:
                 pack_notice.items.add().CopyFrom(detail)
-    if level_exp is not None:
-        notice = PlayerLevelExpNotice()
-        notice.status = StatusCode.StatusCode_OK
-        notice.level, notice.exp = level_exp
-        session.send(MsgId.PlayerLevelExpNotice, notice, 0)
-        # 成就: 玩家等级达到X级(事件层状态判定, 35/36 由 achieve_track 归族)
-        achieve_track.report(session, "player_level", level=level_exp[0])
+    _add_player_exp(player_id, exp_gain, session)
     # 物品先落库再推进任务；即时奖励可重入同一玩家锁，完整操作保持串行。
     if session is not None:
         for item_id, num in reward_list:
@@ -431,6 +457,7 @@ def _grant_items(player_id, reward_list, rsp_items, pack_notice, session, unlock
         player_id, (item_id for item_id, num in reward_list if num > 0), session,
     )
     player_effects.items_changed(player_id, (iid for iid, num in reward_list if num > 0), session)
+    furniture_inventory.notify(player_id, totals, session)
     return totals
 
 
@@ -512,6 +539,9 @@ def _consume_items(player_id, cost_list, pack_notice, session):
     if not merged:
         return True
     with player_lock(player_id):
+        if any(item_id in merged for item_id in (Config.VITALITY_ITEM_ID, Config.ENERGY_ITEM_ID)):
+            # 恢复独立同步，后续余额校验失败时调用方可能不会发送 pack_notice。
+            stamina.sync_player(player_id)
         star_id, diamond_id = Config.STAR_STONE_ITEM_ID, Config.DIAMOND_ITEM_ID
         if star_id in merged:
             stars = min(merged[star_id], max(0, get_num(player_id, star_id)))
@@ -541,6 +571,7 @@ def _consume_items(player_id, cost_list, pack_notice, session):
             if pack_notice is not None:
                 pack_notice.items.add().CopyFrom(detail)
     player_effects.items_changed(player_id, (iid for iid, num in merged.items() if num > 0), session)
+    furniture_inventory.notify(player_id, details.values(), session)
     if session is not None:
         for item_id, num in cost_list:
             if item_id == 101 and num > 0:

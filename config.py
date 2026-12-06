@@ -46,7 +46,7 @@ class Config:
     SERVER_MAX_TPS = 120
     # 场景状态广播与体力恢复轮询间隔，单位：现实秒。
     SCENE_STATE_SYNC_INTERVAL = 60.0
-    STAMINA_SYNC_INTERVAL = 300
+    STAMINA_SYNC_INTERVAL = 5
     COMPRESS_THRESHOLD = 0
     DEBUG_PACKET_PASS = [1007, 1008, 1203, 1206, 2201, 2202]
     # 连续中断信号确认退出的时间窗口，单位：秒。
@@ -315,6 +315,10 @@ class Config:
     GACHA_FIVE_STAR_PITY = 70
     GACHA_FOUR_STAR_RATE = 0.05
     GACHA_FOUR_STAR_PITY = 10
+    # 满星角色的已有碎片兑换与后续招募转换；品质3/4对应四星/五星。
+    FULL_STAR_DUST_ITEM_ID = 112
+    FULL_STAR_FRAGMENT_DUST = {3: 2, 4: 3}
+    FULL_STAR_GACHA_DUST = {3: 16, 4: 40}
     # 罗塔优选心愿物品每抽初始概率；连续未命中每满10抽增加5个百分点。
     GACHA_FASHION_WISH_RATE = 0.05
     GACHA_FASHION_WISH_RATE_STEP = 0.05

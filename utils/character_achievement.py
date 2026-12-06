@@ -2,8 +2,58 @@
 
 from proto.net_pb2 import Character, StatusCode
 import utils.db as db
-from utils import item_mgr, shop_state
+from utils import achieve_track, item_mgr, shop_state
 from utils.res_loader import find_row, table_rows
+
+
+def restore_rewards(player_id, character):
+    """合并角色快照和持久化领奖记录，修复旧快照丢失的客户端领奖状态。"""
+    prefix = f"{character.character_id}:"
+    changed = False
+    for system, field in (("chr_badge", "rewarded_achievement_id_lst"),
+                          ("chr_achieve", "reward_index_lst")):
+        values = getattr(character, field)
+        recorded = {
+            int(key[len(prefix):]) for key in db.get_claimed(player_id, system)
+            if key.startswith(prefix)
+        }
+        missing = sorted(recorded - set(values))
+        if missing:
+            values.extend(missing)
+            changed = True
+    if changed:
+        db.set_character(player_id, character.character_id, character.SerializeToString())
+    return character
+
+
+def sync_progress(session, character_id):
+    """按现有等级和突破上限补回纪念日条件，不依赖再次升级事件。"""
+    blobs = db.get_characters(session.player_id, character_id)
+    if not blobs:
+        return
+    character = Character.FromString(blobs[0])
+    config = find_row("Character", "character", character_id)
+    rule = find_row("Character", "level_rule", config.get("rule_i_d")) if config else None
+    stages = rule.get("level_rule_info") if rule else None
+    breaks = 0
+    if isinstance(stages, (list, tuple)):
+        breaks = sum(
+            1 for stage in stages
+            if isinstance(stage, dict) and stage.get("top_max_level")
+            and int(stage["top_max_level"]) <= character.max_level
+        )
+    with achieve_track.batch(session):
+        for entry in db.get_character_achievement_lst(session.player_id, character_id) or ():
+            if not isinstance(entry, dict) or not entry.get("achieve_i_d"):
+                continue
+            condition = find_row("Achieve", "achieve", entry["achieve_i_d"])
+            if condition is None:
+                continue
+            kind = condition.get("new_achieve_condition")
+            if kind == 35:
+                achieve_track.update_progress(session, entry["achieve_i_d"], character.level)
+            elif kind == 90:
+                achieve_track.update_progress(session, entry["achieve_i_d"], breaks)
 
 
 def character_for_shop(shop_id):

@@ -6,7 +6,7 @@ from functools import lru_cache
 
 from config import Config
 from proto.net_pb2 import EBagItemTag
-from utils import db
+from utils import db, character_shards
 from utils.equipment_pool import random_equipment_ids, choose_weapon
 from utils.res_loader import find_row, table_rows
 
@@ -82,6 +82,9 @@ def extra_rewards(item_id, duplicate, star=0):
         if not duplicate:
             return []
         rewards = [(107, 500)]
+        dust = character_shards.gacha_dust(item_id, star)
+        if dust:
+            return rewards + [(Config.FULL_STAR_DUST_ITEM_ID, dust)]
         kind = "Character_"
         stars = find_row("Character", "character_star", item_id)
         levels = stars.get("star_info") if stars else None
@@ -334,7 +337,13 @@ def draw_item(player_id, gacha_id, current, fixed_item=0):
                 item_id = random.choice(current["normal"])
         meta = item_rows()[item_id]
         if meta.get("quality") == 4 and meta.get("new_bag_item_tag") == current["primary_tag"]:
-            five = 0
+            # 角色 UP 保底累计到命中当期角色，歪出的五星仍占本次抽数。
+            if (
+                not current["up_pool"]
+                or current["primary_tag"] != EBagItemTag.EBagItemTag_Card
+                or item_id in big_items
+            ):
+                five = 0
             four = 0
             if current["up_pool"]:
                 up_guaranteed = int(item_id not in big_items)

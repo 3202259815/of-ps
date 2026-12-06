@@ -1,12 +1,10 @@
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
-import time
-
 from proto.net_pb2 import PlayerVitalityReq, PlayerVitalityRsp, StatusCode
 
 import utils.db as db
-from utils import refresh
+from utils import refresh, stamina
 
 
 @packet_handler(MsgId.PlayerVitalityReq)
@@ -17,6 +15,7 @@ class Handler(PacketHandler):
 
         rsp = PlayerVitalityRsp()
         rsp.status = StatusCode.StatusCode_OK
+        stamina.sync_session(session)
         day = str(refresh.day_index())
         rsp.vitality_buy_num = int(
             db.get_purchase_count(session.player_id, 'vitality', int(day)) or 0

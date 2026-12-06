@@ -9,7 +9,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils import item_mgr, shop_state
+from utils import character_achievement, item_mgr, shop_state
 from utils.res_loader import res
 
 """
@@ -66,6 +66,7 @@ class Handler(PacketHandler):
 
         chr = Character()
         chr.ParseFromString(characters[0])
+        character_achievement.restore_rewards(session.player_id, chr)
 
         # 付费档(new_reward_price_type=1)需先付费解锁
         if cfg.get("new_reward_price_type") and not chr.is_unlock_payment:

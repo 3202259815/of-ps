@@ -138,7 +138,7 @@ async def api_players(request: Request):
 
 
 @app.get("/api/items")
-async def api_items(request: Request, q: str = "", limit: int = 60):
+async def api_items(request: Request, q: str = "", page: int = 1, page_size: int = 60):
     if not _token_ok(request):
         return JSONResponse({"ok": False, "error": "token 无效"}, status_code=403)
     items = _load_items()
@@ -153,7 +153,15 @@ async def api_items(request: Request, q: str = "", limit: int = 60):
         ]
     else:
         hits = items[:]
-    return {"ok": True, "total": len(items), "items": hits[:max(1, min(limit, 200))]}
+    total = len(hits)
+    size = max(1, min(int(page_size or 60), 200))
+    pages = max(1, (total + size - 1) // size)
+    page = max(1, min(int(page or 1), pages))
+    start = (page - 1) * size
+    return {
+        "ok": True, "total": total, "page": page, "pages": pages, "page_size": size,
+        "items": hits[start:start + size],
+    }
 
 
 @app.post("/api/give")
@@ -491,19 +499,32 @@ async function loadPlayers() {
        <span><span class="dot ${p.online?'on':''}"></span>${p.name || '(无名)'}</span>
        <span class="u">${p.uid}</span></div>`).join('') || '<div class="tip">没有匹配的玩家</div>';
 }
+let iqPage = 1;
 function pick(uid) {
   cur = players.find(p => p.uid === uid);
   document.getElementById('who').textContent = cur ? `已选择：${cur.name || '(无名)'} · UID ${cur.uid} · ${cur.online?'在线':'离线'}` : '未选择玩家';
   document.querySelectorAll('.p').forEach(el => el.classList.toggle('active', Number(el.dataset.uid) === uid));
 }
-async function searchItems() {
-  const d = await j('/api/items?q=' + encodeURIComponent(document.getElementById('iq').value || ''));
+async function searchItems(page) {
+  if (page) { iqPage = page; } else { iqPage = 1; }
+  const d = await j('/api/items?q=' + encodeURIComponent(document.getElementById('iq').value || '')
+    + '&page=' + iqPage + '&page_size=60');
   const tb = document.querySelector('#items tbody');
   if (!d.ok) { msg(d.error || '搜索失败'); return; }
   tb.innerHTML = d.items.map(it => `<tr onclick="fillItem(${it.id})">
       <td>${it.id}</td><td>${it.name || ''}</td><td>${it.tag ?? ''}</td><td>${it.quality ?? ''}</td></tr>`).join('')
     || '<tr><td colspan="4" class="tip">没有匹配物品</td></tr>';
-  msg(`共 ${d.total} 个物品，显示 ${d.items.length} 个`);
+  let pg = document.getElementById('ipager');
+  if (!pg) {
+    pg = document.createElement('div');
+    pg.id = 'ipager';
+    pg.style.cssText = 'margin:6px 0;display:flex;gap:8px;align-items:center';
+    document.querySelector('#items').after(pg);
+  }
+  pg.innerHTML = '<button ' + (d.page <= 1 ? 'disabled' : '') + ' onclick="searchItems(' + (d.page - 1) + ')">上一页</button>'
+    + '<span>' + d.page + ' / ' + d.pages + ' 页（共 ' + d.total + ' 个）</span>'
+    + '<button ' + (d.page >= d.pages ? 'disabled' : '') + ' onclick="searchItems(' + (d.page + 1) + ')">下一页</button>';
+  msg('共 ' + d.total + ' 个物品，第 ' + d.page + '/' + d.pages + ' 页，本页 ' + d.items.length + ' 个');
 }
 function fillItem(id) { document.getElementById('iid').value = id; }
 async function giveOne() {

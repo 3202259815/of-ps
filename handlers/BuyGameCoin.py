@@ -14,7 +14,6 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from utils import item_mgr
-from utils.res_loader import res
 from utils.pb_create import make_item
 
 
@@ -27,42 +26,12 @@ class Handler(PacketHandler):
         rsp = BuyGameCoinRsp()
         rsp.status = StatusCode.StatusCode_OK
 
-        cfg = {}
-        if (
-            "GlobalConfig" in res
-            and "config" in res["GlobalConfig"]
-            and "datas" in res["GlobalConfig"]["config"]
-        ):
-            for e in res["GlobalConfig"]["config"]["datas"]:
-                if e.get("key") in (
-                    "GameCoinBuy",
-                    "GameCoinMax",
-                    "GameCoinIni",
-                    "GameCoinTimeRecover",
-                ):
-                    cfg[e["key"]] = e.get("values") or ()
-        buy = cfg.get("GameCoinBuy", ())
-        if len(buy) >= 3:
-            currency_id, cost_per, coin_per = int(buy[0]), int(buy[1]), int(buy[2])
-        else:
-            currency_id, cost_per, coin_per = Config.BUY_GAME_COIN_FALLBACK_BUY
-        coin_max = (
-            int(cfg["GameCoinMax"][0])
-            if cfg.get("GameCoinMax")
-            else Config.GAME_COIN_MAX_FALLBACK
-        )
-        coin_ini = (
-            int(cfg["GameCoinIni"][0])
-            if cfg.get("GameCoinIni")
-            else Config.GAME_COIN_INITIAL_FALLBACK
-        )
-        recover_sec = (
-            int(cfg["GameCoinTimeRecover"][0])
-            if cfg.get("GameCoinTimeRecover")
-            else Config.GAME_COIN_RECOVER_SECONDS_FALLBACK
-        )
+        currency_id, cost_per, coin_per = Config.GAME_COIN_BUY
+        coin_max = Config.GAME_COIN_MAX
+        coin_ini = Config.GAME_COIN_INITIAL
+        recover_sec = Config.GAME_COIN_RECOVER_SECONDS
         if recover_sec <= 0:
-            recover_sec = Config.GAME_COIN_RECOVER_SECONDS_FALLBACK
+            raise ValueError("GameCoinTimeRecover must be positive")
 
         buy_count = req.buy_count if req.buy_count > 0 else 1
         now = int(time.time())

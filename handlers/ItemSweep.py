@@ -25,8 +25,6 @@ def _quick_cfg(item_id, player_level):
             continue
         entries = e.get("quick_obtaining_item")
         break
-    if entries is None:
-        entries = Config.QUICK_OBTAINING_SKILL_UPGRADE.get(item_id)
     if not isinstance(entries, (list, tuple)) or not entries:
         return None
     picked = None

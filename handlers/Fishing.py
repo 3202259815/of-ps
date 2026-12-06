@@ -1,4 +1,3 @@
-from config import Config
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
@@ -36,13 +35,10 @@ def _fishing_level(player_id):
 def _cast_cost(level):
     """每次垂钓消耗查 Fishing.fishing_level(i_d=垂钓等级) 的
     need_item_i_d/need_item_count(全表 1~10 级均为精力11 x1)"""
-    for e in res["Fishing"]["fishing_level"]["datas"]:
-        if e.get("i_d") == level:
-            return (
-                e.get("need_item_i_d", Config.FISHING_COST_ITEM_FALLBACK),
-                e.get("need_item_count", Config.FISHING_COST_COUNT_FALLBACK),
-            )
-    return Config.FISHING_COST_ITEM_FALLBACK, Config.FISHING_COST_COUNT_FALLBACK
+    row = find_row("Fishing", "fishing_level", level)
+    if row is None or not row.get("need_item_i_d") or not row.get("need_item_count"):
+        return None
+    return row["need_item_i_d"], row["need_item_count"]
 
 
 @packet_handler(MsgId.FishingReq)
@@ -77,7 +73,12 @@ class Handler(PacketHandler):
             return
 
         fishing_level = _fishing_level(session.player_id)
-        cost_item_id, cost_count = _cast_cost(fishing_level)
+        cost = _cast_cost(fishing_level)
+        if cost is None:
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.FishingRsp, rsp, packet_id)
+            return
+        cost_item_id, cost_count = cost
         costs = [(cost_item_id, cost_count), (req.fishing_box_id, 1)]
         if any(item_mgr.get_num(session.player_id, item_id) < count for item_id, count in costs):
             rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH

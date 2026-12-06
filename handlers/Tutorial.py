@@ -14,6 +14,7 @@ import utils.db as db
 from utils import item_mgr
 from utils import achieve_track, quest_track, tutorial_state
 from utils.reward_resolver import resolve_reward
+from utils.resource_config import global_int
 
 
 @packet_handler(MsgId.TutorialReq)
@@ -41,10 +42,10 @@ class Handler(PacketHandler):
         if first_open_space_reward:
             level_row = db.get_players_info(session.player_id, "level")
             level = level_row[0] if level_row else 1
-            reward_list = resolve_reward(600, level)
+            reward_list = resolve_reward(global_int("InitialReward"), level)
             if not reward_list:
-                reward_list = [(item_id, 1) for item_id in Config.INITIAL_UNLOCK_ITEMS]
-            reward_list.append((4050, 1))
+                raise ValueError("InitialReward: missing reward configuration")
+            reward_list.append((global_int("Player_Default_Umbrella_ItemID"), 1))
             notice = PackNotice()
             notice.status = StatusCode.StatusCode_OK
             item_mgr.grant_items(
@@ -62,8 +63,8 @@ class Handler(PacketHandler):
         if (
             not tutorial_state.skipped(session.player_id)
             and req.tutorial_id == 9
-            and not db.get_quest(session.player_id, 100011)
+            and not db.get_quest(session.player_id, global_int("InitialQuest"))
         ):
             # 初始空间离开后，正式主线的第一环由服务端主动下发；
             # PlayerMainData 只展示无 quest_id 的追踪条目，不能代替这条
-            quest_track.start_quest(session, 100011)
+            quest_track.start_quest(session, global_int("InitialQuest"))

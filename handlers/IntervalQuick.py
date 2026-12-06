@@ -1,6 +1,5 @@
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
-from config import Config
 
 from proto.net_pb2 import IntervalQuickReq, IntervalQuickRsp, PackNotice, StatusCode
 import utils.garden_state as garden_state
@@ -45,9 +44,9 @@ class Handler(PacketHandler):
         pack = None
         cfg = garden_state.interval_cfg(info["interval_id"])
         cost_item = cfg.get("quick_need_item", 0) if cfg else 0
-        cost_num = ((info["finish_time"] - now + 59999) // 60000
-                    * Config.INTERVAL_SPEEDUP_ITEMS_PER_MINUTE)
-        if not cost_item:
+        cost_per_minute = cfg.get("quick_need_item_count", 0) if cfg else 0
+        cost_num = ((info["finish_time"] - now + 59999) // 60000 * cost_per_minute)
+        if not cost_item or cost_per_minute <= 0:
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(MsgId.IntervalQuickRsp, rsp, packet_id)
             return

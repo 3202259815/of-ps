@@ -34,13 +34,13 @@ class Handler(PacketHandler):
         times = int(db.get_purchase_count(session.player_id, 'energy', int(day)) or 0)
 
         # 精力上限按玩家等级查 Level.player_level.player_energy(50级=800)
-        energy_max = Config.ENERGY_MAX_FALLBACK
+        energy_max = Config.BASE_ENERGY_MAX
         row = db.get_players_info(session.player_id, "level")
         if row:
             level = row[0]
             for e in res.get("Level", {}).get("player_level", {}).get("datas") or ():
                 if e.get("i_d") == level:
-                    energy_max = e.get("player_energy", Config.ENERGY_MAX_FALLBACK)
+                    energy_max = e.get("player_energy", Config.BASE_ENERGY_MAX)
                     break
 
         # 先读精力, 已满时不扣星石直接失败(无精力已满专用错误码, 用 FAIL)
@@ -50,19 +50,8 @@ class Handler(PacketHandler):
             session.send(MsgId.PlayerEnergyBuyRsp, rsp, packet_id)  # 1053,1054
             return
 
-        currency_id, cost, add = Config.PLAYER_ENERGY_BUY_FALLBACK_TIER
-        for e in res.get("GlobalConfig", {}).get("config", {}).get("datas") or ():
-            if e.get("key") == "Player_Energy_Buy_Times":
-                values = e.get("values") or ()
-                if values:
-                    parts = values[min(times, len(values) - 1)].split(":")
-                    if len(parts) == 3:
-                        currency_id, cost, add = (
-                            int(parts[0]),
-                            int(parts[1]),
-                            int(parts[2]),
-                        )
-                break
+        tiers = Config.PLAYER_ENERGY_BUY_TIERS
+        currency_id, cost, add = tiers[min(times, len(tiers) - 1)]
 
         rsp1 = PackNotice()
         rsp1.status = StatusCode.StatusCode_OK

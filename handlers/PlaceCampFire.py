@@ -24,10 +24,12 @@ def _load_scene(scene, channel):
     now_ms = int(time.time() * 1000)
     out = {}
     expired = []
+    durations = dict(Config.CAMPFIRE_DURATIONS)
     for object_id, raw in db.get_scene_campfires(scene, channel):
         cf = CampFire()
         cf.ParseFromString(raw)
-        if cf.place_time + Config.CAMPFIRE_TTL_MS < now_ms:
+        duration = durations.get(cf.action_id)
+        if duration is None or cf.place_time + duration * 1000 <= now_ms:
             expired.append(object_id)
             continue
         out[cf.id] = cf
@@ -47,6 +49,10 @@ class Handler(PacketHandler):
         req.ParseFromString(data)
 
         rsp = PlaceCampFireRsp()
+        if req.action_id not in dict(Config.CAMPFIRE_DURATIONS):
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.PlaceCampFireRsp, rsp, packet_id)
+            return
         rsp.status = StatusCode.StatusCode_OK
         rsp.camp_fire.pos.CopyFrom(req.pos)
         rsp.camp_fire.rot.CopyFrom(req.rot)

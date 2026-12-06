@@ -3,20 +3,6 @@
 import random
 
 from config import Config
-from utils.res_loader import res
-
-
-def config_int(key, default):
-    row = next(
-        (
-            r
-            for r in res.get("GlobalConfig", {}).get("config", {}).get("datas", ())
-            if r.get("key") == key
-        ),
-        None,
-    )
-    values = row.get("values", ()) if row else ()
-    return int(values[0]) if values else default
 
 
 def weather_at(absolute_hour):
@@ -29,5 +15,5 @@ def weather_at(absolute_hour):
 
 def forecast(game_seconds):
     hour = int(game_seconds // 3600)
-    hours = config_int("WeatherForecastHour", Config.WEATHER_FORECAST_HOURS)
+    hours = Config.WEATHER_FORECAST_HOURS
     return [(value % 24, weather_at(value)) for value in range(hour, hour + hours)]

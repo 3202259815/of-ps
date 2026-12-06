@@ -1,4 +1,3 @@
-from config import Config
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
@@ -63,7 +62,7 @@ class Handler(PacketHandler):
             session.send(MsgId.IntervalJoinRsp, rsp, packet_id)  # 1835,1836
             return
 
-        if cfg is None:
+        if cfg is None or not cfg.get("time") or not cfg.get("member_count"):
             rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
             session.send(MsgId.IntervalJoinRsp, rsp, packet_id)
             return
@@ -78,10 +77,7 @@ class Handler(PacketHandler):
             return
 
         # 加速: 每人缩短 time/member_count 秒(见文件头注释)
-        if cfg and cfg.get("time") and cfg.get("member_count"):
-            speed_up_ms = cfg["time"] * 1000 // cfg["member_count"]
-        else:
-            speed_up_ms = Config.INTERVAL_SPEED_UP_MS_FALLBACK
+        speed_up_ms = cfg["time"] * 1000 // cfg["member_count"]
         info["finish_time"] = max(now, info["finish_time"] - speed_up_ms)
 
         info["member"].append(

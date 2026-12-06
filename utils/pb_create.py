@@ -1059,7 +1059,8 @@ def make_SceneDataNotice(session):
                 battle.finish_times = 1
                 battle.type = group.get("new_mission_type", 0)
                 if battle.type == 1:
-                    battle.voice_id = Config.SCENIC_VOICE_IDS.get(relation_id, 0)
+                    scenic = find_row("Scenic", "scenic", relation_id)
+                    battle.voice_id = scenic.get("guide_voice", 0) if scenic else 0
     for i in scene_data.get_scene_player(session.scene_id, session.channel_id):
         if not any(player.player_id == i.player_id for player in data.players):
             data.players.add().CopyFrom(i)

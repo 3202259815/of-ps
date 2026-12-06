@@ -1,4 +1,3 @@
-from config import Config
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
@@ -30,7 +29,7 @@ def _invite_code_rewards():
         ]
         if rewards:
             return rewards
-    return Config.INVITE_CODE_REWARDS_FALLBACK
+    return []
 
 
 @packet_handler(MsgId.InviteCodeUseReq)
@@ -57,12 +56,17 @@ class Handler(PacketHandler):
             session.send(MsgId.InviteCodeUseRsp, rsp, packet_id)  # 2254,2255
             return
 
+        rewards = _invite_code_rewards()
+        if not rewards:
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.InviteCodeUseRsp, rsp, packet_id)
+            return
         rsp.status = StatusCode.StatusCode_OK
 
         pack = PackNotice()
         pack.status = StatusCode.StatusCode_OK
         db.bind_invite(session.player_id, req.code)
-        db.grant_rewards(session.player_id, _invite_code_rewards(), rsp.rewards, pack)
+        db.grant_rewards(session.player_id, rewards, rsp.rewards, pack)
 
         session.send(MsgId.InviteCodeUseRsp, rsp, packet_id)  # 2254,2255
         session.send(MsgId.PackNotice, pack, 0)

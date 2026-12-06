@@ -12,6 +12,7 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from utils import item_mgr
+from utils.resource_config import global_cost
 
 """
 # 解锁时装染色方案槽位 1645 1646
@@ -54,7 +55,7 @@ class Handler(PacketHandler):
         pack.status = StatusCode.StatusCode_OK
         if not item_mgr.consume_items(
             session.player_id,
-            [(102, 100)],
+            [global_cost("Fashion_ColoringPlan_Price")],
             pack_notice=pack,
             session=session,
         ):

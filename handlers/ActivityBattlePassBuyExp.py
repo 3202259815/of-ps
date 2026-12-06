@@ -10,21 +10,7 @@ from proto.net_pb2 import (
 )
 
 import utils.db as db
-from utils.res_loader import res
 from utils import item_mgr
-
-
-def _buy_exp_cfg():
-    for e in res.get("GlobalConfig", {}).get("config", {}).get("datas", ()) or ():
-        if e.get("key") == "BattlePass_BuyExp_Currency":
-            values = e.get("values") or ()
-            if values:
-                parts = values[0].split(":")
-                if len(parts) == 3 and all(p.strip().isdigit() for p in parts):
-                    cur, cost, exp = parts
-                    return int(cur), int(cost), int(exp)
-                return Config.ACTIVITY_BATTLE_PASS_BUY_EXP_FALLBACK_BUY
-    return Config.ACTIVITY_BATTLE_PASS_BUY_EXP_FALLBACK_BUY
 
 
 @packet_handler(MsgId.ActivityBattlePassBuyExpReq)
@@ -37,7 +23,11 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
         rsp.activity_battle_pass_id = req.activity_battle_pass_id
 
-        currency_id, cost, add_exp = _buy_exp_cfg()
+        if not db._bp_level_exps(req.activity_battle_pass_id):
+            rsp.status = StatusCode.StatusCode_CFG_NOT_FOUND
+            session.send(MsgId.ActivityBattlePassBuyExpRsp, rsp, packet_id)
+            return
+        currency_id, cost, add_exp = Config.BATTLE_PASS_BUY_EXP
 
         pack = PackNotice(status=StatusCode.StatusCode_OK)
         if not item_mgr.consume_items(
@@ -47,8 +37,7 @@ class Handler(PacketHandler):
             session.send(MsgId.ActivityBattlePassBuyExpRsp, rsp, packet_id)  # 2131,2132
             return
 
-        # BattlePass.battle_pass.battle_pass_level_ups 各级 exp 均为 1000,
-        # 与 Config.BP_EXP_PER_LEVEL 一致; 战令经验持久化到 battle_pass_progress
+        # 各等级经验取 BattlePass.battle_pass.battle_pass_level_ups。
         lv, total, cur = db.bp_add_exp(
             session.player_id, req.activity_battle_pass_id, add_exp
         )

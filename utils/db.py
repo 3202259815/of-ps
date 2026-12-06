@@ -469,8 +469,14 @@ def init_player(player_id):
             5011018: 5,
         }
         if Config.SKIP_QUESTS
-        else Config.NEW_PLAYER_ITEMS
+        else dict(Config.NEW_PLAYER_ITEMS)
     )
+    if not Config.SKIP_QUESTS:
+        from utils import stamina
+        from utils.resource_config import global_int
+
+        initial_items.update(stamina.caps(player_id))
+        initial_items[global_int("Player_Default_Umbrella_ItemID")] = 1
     set_item_details(
         player_id,
         ((k, pb_create.make_item(k, v).SerializeToString()) for k, v in initial_items.items()),
@@ -2019,14 +2025,14 @@ def consume_item(player_id, item_id, num, pack):
 
 
 def _bp_level_exps(battle_pass_id):
-    """该战令各级所需经验列表; 表缺失返回 None(用 1000/级兜底)"""
+    """该战令各级所需经验列表；表缺失返回 None。"""
     _tab = res.get("BattlePass")
     _tab = _tab.get("battle_pass") if isinstance(_tab, dict) else None
     _tab = _tab.get("datas") if isinstance(_tab, dict) else None
     for bp in _tab if isinstance(_tab, (list, tuple)) else ():
         if bp["i_d"] == activity_state.template_id(battle_pass_id):
             exps = [
-                lv.get("exp", Config.BP_EXP_PER_LEVEL)
+                lv["exp"]
                 for lv in bp.get("battle_pass_level_ups", ())
             ]
             return exps or None
@@ -2036,10 +2042,11 @@ def _bp_level_exps(battle_pass_id):
 def _bp_lv_from_total(battle_pass_id, total):
     exps = _bp_level_exps(battle_pass_id)
     if not exps:
-        return total // Config.BP_EXP_PER_LEVEL, total % Config.BP_EXP_PER_LEVEL
+        raise ValueError(f"BattlePass {battle_pass_id}: missing level experience")
     lv, rest = 0, total
     for need in exps:
-        need = need or Config.BP_EXP_PER_LEVEL
+        if need <= 0:
+            raise ValueError(f"BattlePass {battle_pass_id}: level experience must be positive")
         if rest < need:
             break
         rest -= need
@@ -2049,6 +2056,8 @@ def _bp_lv_from_total(battle_pass_id, total):
 
 def bp_add_exp(player_id, battle_pass_id, exp):
     """增加战令经验(持久化到 battle_pass_progress), 返回 (lv, total_exp, current_exp)"""
+    if not _bp_level_exps(battle_pass_id):
+        raise ValueError(f"BattlePass {battle_pass_id}: missing level experience")
     total = add_battle_pass_total(player_id, battle_pass_id, exp)
     lv, cur = _bp_lv_from_total(battle_pass_id, total)
     return lv, total, cur

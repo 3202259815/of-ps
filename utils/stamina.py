@@ -7,26 +7,20 @@ from network.msg_id import MsgId
 from proto.net_pb2 import ItemDetail, PackNotice, StatusCode
 from server.scene_data import get_session
 from utils import db
-from utils.res_loader import find_row, table_rows
+from utils.res_loader import find_row
+from utils.resource_config import global_int
 
 
 def caps(player_id):
     level = db.get_players_info(player_id, "level")
     row = find_row("Level", "player_level", level[0]) if level else None
     row = row or {}
-    return {10: row.get("player_vitality", Config.VITALITY_MAX_FALLBACK),
-            11: row.get("player_energy", Config.ENERGY_MAX_FALLBACK)}
+    return {10: row.get("player_vitality", Config.BASE_VITALITY_MAX),
+            11: row.get("player_energy", Config.BASE_ENERGY_MAX)}
 
 
 def intervals():
-    seconds = 600
-    for row in table_rows("GlobalConfig", "config"):
-        if not isinstance(row, dict) or row.get("key") != "Player_Recover_Vitality_Second":
-            continue
-        values = row.get("values")
-        if isinstance(values, (list, tuple)) and values:
-            seconds = int(values[0])
-        break
+    seconds = global_int("Player_Recover_Vitality_Second")
     if seconds <= 0:
         raise ValueError("Player_Recover_Vitality_Second must be positive")
     return {10: seconds * 1000, 11: 60_000}

@@ -34,7 +34,7 @@ class Handler(PacketHandler):
         times = int(db.get_purchase_count(session.player_id, 'vitality', int(day)) or 0)
 
         # 体力上限按玩家等级查 Level.player_level.player_vitality(50级=150)
-        vitality_max = Config.VITALITY_MAX_FALLBACK
+        vitality_max = Config.BASE_VITALITY_MAX
         _infos = db.get_players_info(session.player_id, "level") or []
         if _infos and (
             "Level" in res
@@ -45,7 +45,7 @@ class Handler(PacketHandler):
             for e in res["Level"]["player_level"]["datas"]:
                 if e.get("i_d") == level:
                     vitality_max = e.get(
-                        "player_vitality", Config.VITALITY_MAX_FALLBACK
+                        "player_vitality", Config.BASE_VITALITY_MAX
                     )
                     break
 
@@ -56,25 +56,8 @@ class Handler(PacketHandler):
             session.send(MsgId.PlayerVitalityBuyRsp, rsp, packet_id)  # 1623,1624
             return
 
-        currency_id, cost, add = Config.PLAYER_VITALITY_BUY_FALLBACK_TIER
-        if (
-            "GlobalConfig" in res
-            and "config" in res["GlobalConfig"]
-            and "datas" in res["GlobalConfig"]["config"]
-        ):
-            for e in res["GlobalConfig"]["config"]["datas"]:
-                if e.get("key") == "Player_Vitality_Buy_Times":
-                    values = e.get("values") or ()
-                    if values:
-                        v = values[min(times, len(values) - 1)]
-                        parts = v.split(":")
-                        if len(parts) == 3:
-                            currency_id, cost, add = (
-                                int(parts[0]),
-                                int(parts[1]),
-                                int(parts[2]),
-                            )
-                    break
+        tiers = Config.PLAYER_VITALITY_BUY_TIERS
+        currency_id, cost, add = tiers[min(times, len(tiers) - 1)]
 
         rsp1 = PackNotice()
         rsp1.status = StatusCode.StatusCode_OK

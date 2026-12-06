@@ -11,8 +11,10 @@ from utils import db, refresh
 def _rates(counts):
     kill_cost, treasures = counts
     return (
-        max(Config.DROP_RATE_MINIMUM, Config.KILL_DROP_RATE_MAXIMUM - kill_cost),
-        max(Config.DROP_RATE_MINIMUM, Config.TREASURE_DROP_RATE_MAXIMUM - treasures),
+        int(max(Config.KILL_DROP_RATE_MINIMUM,
+                Config.KILL_DROP_RATE_MAXIMUM - kill_cost * Config.KILL_DROP_RATE_DECAY)),
+        int(max(Config.TREASURE_DROP_RATE_MINIMUM,
+                Config.TREASURE_DROP_RATE_MAXIMUM - treasures * Config.TREASURE_DROP_RATE_DECAY)),
     )
 
 

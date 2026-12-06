@@ -271,10 +271,7 @@ def get_state(player_id, activity_id):
         normalize_state(state, activity_id)
         return state
     bags = get_desk_bags(activity_id)
-    if bags:
-        grids = {b["bag_i_d"]: 0 for b in bags if b.get("bag_i_d")}
-    else:
-        grids = {i: 0 for i in range(1, Config.RESTAURANT_GRID_COUNT_FALLBACK + 1)}
+    grids = {b["bag_i_d"]: 0 for b in bags if b.get("bag_i_d")}
     dungeon_id = get_first_dungeon_id(activity_id)
     state = {
         # 当前关卡(restaurant_dungeon)

@@ -50,9 +50,6 @@ _rel_time = 0.0
 _last_send_time = 0.0
 _last_stamina_sync_time = 0
 
-SPEED_MULTIPLIER = 86400.0 / weather.config_int(
-    "Tod_Diurnal_Cycle", Config.GAME_DAY_REAL_SECONDS
-)
 SEND_INTERVAL_REAL = Config.SCENE_STATE_SYNC_INTERVAL
 STAMINA_INTERVAL = Config.STAMINA_SYNC_INTERVAL
 
@@ -272,7 +269,7 @@ def notice_sync_loop():
             elapsed_real = start_t - _rel_time
             if elapsed_real > 0:
                 previous_weather = weather.weather_at(int(game_time_seconds // 3600))
-                game_time_seconds += elapsed_real * SPEED_MULTIPLIER
+                game_time_seconds += elapsed_real * (86400.0 / Config.GAME_DAY_REAL_SECONDS)
                 tod_time = game_time_seconds % 86400.0
                 _rel_time = start_t
                 current_weather = weather.weather_at(int(game_time_seconds // 3600))

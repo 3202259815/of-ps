@@ -1,6 +1,5 @@
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
-from config import Config
 
 from proto.net_pb2 import (
     FlagBattleStateUpdateReq,
@@ -71,9 +70,7 @@ class Handler(PacketHandler):
                 session.send(MsgId.FlagBattleStateUpdateRsp, rsp, packet_id)
                 return
             rsp.battle_data.state = BattleState.Finish
-            rsp.battle_data.voice_id = Config.SCENIC_VOICE_IDS.get(
-                req.battle_id, scenic.get("guide_voice", 0)
-            )
+            rsp.battle_data.voice_id = scenic.get("guide_voice", 0)
             first = not db.has_flag_battle(session.player_id, req.battle_id)
             pack = PackNotice(status=StatusCode.StatusCode_OK)
             with achieve_track.batch(session):

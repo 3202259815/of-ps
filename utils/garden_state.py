@@ -144,12 +144,10 @@ def get_interval(player_id, create=False):
     if info is None and create:
         t = now_ms()
         cfg = random_interval_cfg()
-        if cfg:
-            interval_id = cfg.get("i_d", Config.DEFAULT_INTERVAL_ID)
-            duration_ms = cfg.get("time", 0) * 1000 or Config.INTERVAL_DURATION_MS
-        else:
-            interval_id = Config.DEFAULT_INTERVAL_ID
-            duration_ms = Config.INTERVAL_DURATION_MS
+        if not cfg or not cfg.get("i_d") or not cfg.get("time"):
+            return None
+        interval_id = cfg["i_d"]
+        duration_ms = cfg["time"] * 1000
         info = {
             "interval_id": interval_id,
             "finish_time": t + duration_ms,

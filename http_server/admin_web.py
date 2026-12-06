@@ -233,14 +233,31 @@ def _items_text(items):
     return "\n".join("%s %s" % (i, n) for i, n in (items or []))
 
 
-def _next_mail_id(player_id):
+def _existing_mail_ids(player_id):
+    """返回该玩家已存在的 mail_id 集合（通过 db.get_mail 解析，避免依赖 db.execute）。"""
+    ids = set()
     try:
-        cur = ce.db.execute("SELECT MAX(mail_id) FROM mail WHERE player_id=?", (int(player_id),))
-        row = cur.fetchone()
-        cur_max = int(row[0]) if row and row[0] is not None else 0
+        blobs = ce.db.get_mail(int(player_id)) or []
     except Exception:
-        cur_max = 0
-    return max(cur_max + 1, 100)
+        return ids
+    for blob in blobs:
+        try:
+            m = MailBriefData()
+            m.ParseFromString(blob)
+            ids.add(int(m.mail_id))
+        except Exception:
+            continue
+    return ids
+
+
+def _next_mail_id(player_id):
+    """单调递增且不复用：取已有最大 id + 1，且不低于 100。"""
+    ids = _existing_mail_ids(player_id)
+    cur_max = max(ids) if ids else 0
+    nid = max(cur_max + 1, 100)
+    while nid in ids:
+        nid += 1
+    return nid
 
 
 def _build_mail(mail_id, sender, title, content, items, overdue_day=3650):
@@ -302,37 +319,64 @@ async def api_settings_post(request: Request):
 
 
 def _push_mail(uid, mail):
-    """在线玩家实时收到邮件推送（ReceiveMailNotice）。"""
+    """在线玩家实时收件：先推 ReceiveMailNotice(1128)，再推一次 GetMailsRsp(1122) 全量兜底。"""
+    import os, time
     try:
-        from proto.net_pb2 import ReceiveMailNotice, StatusCode
-    except Exception:
+        from proto.net_pb2 import ReceiveMailNotice, GetMailsRsp, StatusCode
+    except Exception as exc:
+        _plog("import failed: %s" % exc)
         return 0
     try:
         from network.msg_id import MsgId
     except Exception:
-        try:
-            from proto.net_pb2 import MsgId  # type: ignore
-        except Exception:
-            MsgId = getattr(ce, "MsgId", None)
+        MsgId = getattr(ce, "MsgId", None)
     if MsgId is None:
+        _plog("MsgId missing")
         return 0
     try:
         sessions = _sessions() or []
-    except Exception:
+    except Exception as exc:
+        _plog("sessions failed: %s" % exc)
         return 0
-    sent = 0
+    hit = 0
     for session in sessions:
         try:
-            if int(getattr(session, "player_id", 0) or 0) != int(uid):
+            pid = int(getattr(session, "player_id", 0) or 0)
+            if pid != int(uid):
                 continue
+            addr = "%s" % (getattr(session, "addr", "?"),)
             notice = ReceiveMailNotice()
             notice.status = StatusCode.StatusCode_OK
             notice.mail.CopyFrom(mail)
-            session.send(MsgId.ReceiveMailNotice, notice.SerializeToString(), 0)
-            sent += 1
-        except Exception:
+            session.send(MsgId.ReceiveMailNotice, notice, 0)
+            try:
+                rsp = GetMailsRsp()
+                rsp.status = StatusCode.StatusCode_OK
+                for blob in (ce.db.get_mail(int(uid)) or []):
+                    rsp.mails.add().ParseFromString(blob)
+                session.send(MsgId.GetMailsRsp, rsp, 0)
+            except Exception as exc:
+                _plog("GetMailsRsp build failed: %s" % exc)
+            hit += 1
+            _plog("uid=%s mail_id=%s -> %s OK(1128+1122)" % (uid, getattr(mail, "mail_id", "?"), addr))
+        except Exception as exc:
+            _plog("send failed: %s" % exc)
             continue
-    return sent
+    if not hit:
+        _plog("uid=%s online_sessions=%d HIT=0 (player offline?)" % (uid, len(sessions)))
+    return hit
+
+
+def _plog(msg):
+    import os, time
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "logs", "mail_push.log")
+        path = os.path.normpath(path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg))
+    except Exception:
+        pass
 
 
 @app.post("/api/mail/send")

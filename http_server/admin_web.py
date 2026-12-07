@@ -463,25 +463,31 @@ PAGE = """<!doctype html>
 <style>
 * { box-sizing: border-box; }
 body { margin:0; font:14px/1.6 "Microsoft YaHei",system-ui,sans-serif; background:#0f1218; color:#e6e8ee; }
-header { padding:14px 20px; background:#161b24; border-bottom:1px solid #232a36; display:flex; gap:14px; align-items:center; }
-header h1 { font-size:16px; margin:0; font-weight:600; }
-.badge { font-size:12px; padding:2px 8px; border-radius:10px; background:#1f2733; color:#8fb8ff; }
-main { display:grid; grid-template-columns: 320px 1fr; gap:0; height:calc(100vh - 52px); }
+header { padding:0 20px; background:#161b24; border-bottom:1px solid #232a36; display:flex; gap:18px; align-items:center; height:54px; }
+header h1 { font-size:16px; margin:0; font-weight:600; white-space:nowrap; }
+.badge { font-size:12px; padding:2px 8px; border-radius:10px; background:#1f2733; color:#8fb8ff; white-space:nowrap; }
+nav { display:flex; gap:4px; margin-left:8px; }
+nav button { background:transparent; border:none; border-bottom:2px solid transparent; border-radius:0; padding:8px 16px; color:#8a93a6; }
+nav button.on { color:#e6e8ee; border-bottom-color:#2f6fed; }
+main { display:grid; grid-template-columns: 300px 1fr; height:calc(100vh - 54px); }
 aside { border-right:1px solid #232a36; overflow:auto; padding:10px; }
 section { padding:16px 20px; overflow:auto; }
-input,button,select { font:inherit; background:#1b2130; color:#e6e8ee; border:1px solid #2b3444; border-radius:6px; padding:6px 9px; }
+input,button,select,textarea { font:inherit; background:#1b2130; color:#e6e8ee; border:1px solid #2b3444; border-radius:6px; padding:6px 9px; }
+textarea { resize:vertical; }
 button { cursor:pointer; }
 button.primary { background:#2f6fed; border-color:#2f6fed; }
 button.warn { background:#8b3a3a; border-color:#8b3a3a; }
 button:hover { filter:brightness(1.1); }
+button:disabled { opacity:.45; cursor:not-allowed; filter:none; }
 .p { padding:7px 9px; border-radius:6px; cursor:pointer; display:flex; justify-content:space-between; gap:8px; }
 .p:hover { background:#1b2130; }
 .p.active { background:#233150; }
 .p .u { color:#8a93a6; font-size:12px; }
 .dot { width:7px; height:7px; border-radius:50%; display:inline-block; margin-right:6px; background:#4a5262; }
 .dot.on { background:#38c172; box-shadow:0 0 6px #38c172; }
-.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
 .card { background:#161b24; border:1px solid #232a36; border-radius:8px; padding:14px; margin-bottom:14px; }
+.card h3 { margin:0 0 10px; font-size:14px; font-weight:600; display:flex; align-items:center; gap:8px; }
 table { width:100%; border-collapse:collapse; font-size:13px; }
 th,td { text-align:left; padding:5px 6px; border-bottom:1px solid #202734; }
 th { color:#8a93a6; font-weight:500; }
@@ -489,11 +495,17 @@ th { color:#8a93a6; font-weight:500; }
 #msg { min-height:22px; color:#8fb8ff; }
 #items tbody tr { cursor:pointer; }
 #items tbody tr:hover { background:#1b2130; }
+.page { display:none; }
+.page.on { display:block; }
+.narrow { width:150px; }
 </style></head><body>
 <header>
   <h1>开放空间 · 后台管理</h1>
+  <nav>
+    <button id="tab-items" class="on" onclick="showPage('items')">发放物品</button>
+    <button id="tab-mail" onclick="showPage('mail')">邮箱系统</button>
+  </nav>
   <span class="badge" id="stat">加载中…</span>
-  <span class="tip">选中玩家后发放物品（复用服务端 give 指令，玩家需在线）</span>
 </header>
 <main>
   <aside>
@@ -502,61 +514,83 @@ th { color:#8a93a6; font-weight:500; }
   </aside>
   <section>
     <div class="card">
-      <div class="row"><b id="who">未选择玩家</b></div>
-      <div class="row">
-        <button class="primary" onclick="giveAll()">发放全部物品</button>
-        <span class="tip">等价于 GM：give &lt;uid&gt; all</span>
+      <div class="row" style="margin-bottom:0"><b id="who">未选择玩家</b></div>
+    </div>
+
+    <div class="page on" id="page-items">
+      <div class="card">
+        <h3>一键发放</h3>
+        <div class="row" style="margin-bottom:0">
+          <button class="primary" onclick="giveAll()">发放全部物品</button>
+          <span class="tip">等价于 GM：give &lt;uid&gt; all</span>
+        </div>
+      </div>
+      <div class="card">
+        <h3>按 ID 发放</h3>
+        <div class="row" style="margin-bottom:0">
+          <input id="iid" placeholder="物品 ID" class="narrow">
+          <input id="inum" placeholder="数量" value="1" style="width:100px">
+          <button class="primary" onclick="giveOne()">发放</button>
+          <span class="tip">选中玩家后生效（玩家需在线）</span>
+        </div>
+      </div>
+      <div class="card">
+        <h3>物品搜索</h3>
+        <div class="row">
+          <input id="iq" placeholder="物品 ID 或名称，如 713285 / 舞蹈" style="flex:1">
+          <button onclick="searchItems()">搜索</button>
+        </div>
+        <div style="max-height:52vh; overflow:auto">
+          <table id="items"><thead><tr><th>ID</th><th>名称</th><th>tag</th><th>品质</th></tr></thead><tbody></tbody></table>
+        </div>
       </div>
     </div>
-    <div class="card">
-      <div class="row">
-        <input id="iq" placeholder="物品 ID 或名称，如 713285 / 舞蹈" style="flex:1">
-        <button onclick="searchItems()">搜索物品</button>
+
+    <div class="page" id="page-mail">
+      <div class="card">
+        <h3>新玩家注册</h3>
+        <div class="row" style="margin-bottom:0">
+          <label style="display:flex;gap:6px;align-items:center;font-weight:400">
+            <input type="checkbox" id="allowReg" style="width:auto"> 允许新玩家注册进服</label>
+        </div>
+        <div class="tip" style="margin-top:6px">关掉后登录器点登录会提示「新玩家注册已关闭」，已有账号照常能进。</div>
       </div>
-      <div class="row" style="gap:6px">
-        <input id="iid" placeholder="物品 ID" style="width:140px">
-        <input id="inum" placeholder="数量" value="1" style="width:90px">
-        <button class="primary" onclick="giveOne()">发放</button>
-        <span class="tip">按 ID 直接发放</span>
+      <div class="card">
+        <h3>新玩家欢迎邮件模板 <span class="tip">新号进服自动收到这封邮件</span></h3>
+        <div class="row">
+          <input id="wmSender" placeholder="发件人" style="width:120px">
+          <input id="wmTitle" placeholder="标题" style="flex:1">
+        </div>
+        <textarea id="wmContent" rows="3" placeholder="正文（支持 Unity 富文本标签）" style="width:100%"></textarea>
+        <div class="row" style="margin-top:8px">
+          <textarea id="wmItems" rows="3" placeholder="附件：每行一个「物品ID 数量」" style="width:100%"></textarea>
+        </div>
+        <div class="row" style="margin-bottom:0"><button class="primary" onclick="saveSettings()">保存设置</button></div>
       </div>
-      <div style="max-height:46vh; overflow:auto">
-        <table id="items"><thead><tr><th>ID</th><th>名称</th><th>tag</th><th>品质</th></tr></thead><tbody></tbody></table>
+      <div class="card">
+        <h3>实时发送邮件 <span class="tip">标题/正文/附件留空则用上面的模板</span></h3>
+        <div class="row">
+          <input id="mtSender" placeholder="发件人（可空）" style="width:120px">
+          <input id="mtTitle" placeholder="标题" style="flex:1">
+        </div>
+        <textarea id="mtContent" rows="3" placeholder="正文" style="width:100%"></textarea>
+        <div class="row" style="margin-top:8px">
+          <textarea id="mtItems" rows="2" placeholder="附件：每行「物品ID 数量」" style="width:100%"></textarea>
+        </div>
+        <div class="row" style="margin-bottom:0">
+          <button class="primary" onclick="sendMail()">发送给选中玩家</button>
+          <button class="warn" onclick="blastMail()">发给全部玩家</button>
+          <button onclick="loadMailList()">刷新该玩家邮件</button>
+        </div>
       </div>
-    </div>
-    <div class="card">
-      <div class="row"><b>新玩家注册</b>
-        <label style="display:flex;gap:6px;align-items:center;font-weight:400">
-          <input type="checkbox" id="allowReg" style="width:auto"> 允许新玩家注册进服</label>
-      </div>
-      <div class="tip">关掉后登录器点登录会提示「新玩家注册已关闭」，已有账号照常能进。</div>
-    </div>
-    <div class="card">
-      <div class="row"><b>新玩家欢迎邮件模板</b><span class="tip">新号进服自动收到这封邮件</span></div>
-      <div class="row">
-        <input id="wmSender" placeholder="发件人" style="width:110px">
-        <input id="wmTitle" placeholder="标题" style="flex:1">
-      </div>
-      <textarea id="wmContent" rows="3" placeholder="正文（支持 Unity 富文本标签）" style="width:100%"></textarea>
-      <div class="row" style="margin-top:8px">
-        <textarea id="wmItems" rows="3" placeholder="附件：每行一个「物品ID 数量」" style="width:100%"></textarea>
-      </div>
-      <div class="row"><button class="primary" onclick="saveSettings()">保存设置</button></div>
-    </div>
-    <div class="card">
-      <div class="row"><b>实时发送邮件</b><span class="tip">发给当前选中的玩家；标题/正文/附件留空则用上面的模板</span></div>
-      <div class="row">
-        <input id="mtSender" placeholder="发件人（可空）" style="width:110px">
-        <input id="mtTitle" placeholder="标题" style="flex:1">
-      </div>
-      <textarea id="mtContent" rows="3" placeholder="正文" style="width:100%"></textarea>
-      <div class="row" style="margin-top:8px">
-        <textarea id="mtItems" rows="2" placeholder="附件：每行「物品ID 数量」" style="width:100%"></textarea>
-      </div>
-      <div class="row">
-        <button class="primary" onclick="sendMail()">发送给选中玩家</button>
-        <button class="warn" onclick="blastMail()">发给全部玩家</button>
+      <div class="card">
+        <h3>该玩家现有邮件 <span class="tip" id="mailCount"></span></h3>
+        <div style="max-height:34vh; overflow:auto">
+          <table id="mails"><thead><tr><th>mail_id</th><th>发件人</th><th>标题</th><th>附件</th><th>时间</th></tr></thead><tbody></tbody></table>
+        </div>
       </div>
     </div>
+
     <div id="msg"></div>
   </section>
 </main>
@@ -567,6 +601,12 @@ const msg = (t) => { document.getElementById('msg').textContent = t; };
 async function j(url, opt) {
   const r = await fetch(url, Object.assign({headers: Object.assign({'content-type':'application/json'}, H)}, opt||{}));
   return r.json();
+}
+function showPage(name) {
+  document.querySelectorAll('.page').forEach(el => el.classList.toggle('on', el.id === 'page-' + name));
+  document.getElementById('tab-items').classList.toggle('on', name === 'items');
+  document.getElementById('tab-mail').classList.toggle('on', name === 'mail');
+  if (name === 'mail' && cur) { loadMailList(); }
 }
 async function loadPlayers() {
   const d = await j('/api/players');
@@ -585,6 +625,7 @@ function pick(uid) {
   cur = players.find(p => p.uid === uid);
   document.getElementById('who').textContent = cur ? `已选择：${cur.name || '(无名)'} · UID ${cur.uid} · ${cur.online?'在线':'离线'}` : '未选择玩家';
   document.querySelectorAll('.p').forEach(el => el.classList.toggle('active', Number(el.dataset.uid) === uid));
+  if (document.getElementById('page-mail').classList.contains('on')) { loadMailList(); }
 }
 async function searchItems(page) {
   if (page) { iqPage = page; } else { iqPage = 1; }
@@ -655,16 +696,32 @@ function mailBody(uid) {
   if (uid) body.uid = uid;
   return body;
 }
+async function loadMailList() {
+  const tb = document.querySelector('#mails tbody');
+  const cnt = document.getElementById('mailCount');
+  if (!cur) { tb.innerHTML = ''; cnt.textContent = ''; return; }
+  const d = await j('/api/mail/list?uid=' + cur.uid);
+  if (!d.ok) { tb.innerHTML = '<tr><td colspan="5" class="tip">' + (d.error || '读取失败') + '</td></tr>'; return; }
+  cnt.textContent = `UID ${cur.uid} 共 ${d.count || 0} 封`;
+  tb.innerHTML = (d.mails || []).map(m => {
+    const items = (m.items || []).map(it => it[0] + '×' + it[1]).join('，');
+    const t = m.send_time ? new Date(m.send_time * 1000).toLocaleString() : '';
+    return `<tr><td>${m.mail_id}</td><td>${m.sender || ''}</td><td>${m.title || ''}</td><td>${items}</td><td>${t}</td></tr>`;
+  }).join('') || '<tr><td colspan="5" class="tip">该玩家暂无邮件</td></tr>';
+}
 async function sendMail() {
   if (!cur) return msg('先选玩家');
   const d = await j('/api/mail/send', {method:'POST', body: JSON.stringify(mailBody(cur.uid))});
-  if (d.ok) { const l = await j('/api/mail/list?uid=' + cur.uid); msg('已发送 mail_id=' + d.mail_id + '，该玩家现有邮件 ' + (l.count||0) + ' 封'); } else { msg('失败：' + (d.error || '')); }
+  if (d.ok) { await loadMailList(); msg('已发送 mail_id=' + d.mail_id + '，该玩家现有邮件 ' + (document.getElementById('mailCount').textContent || '')); }
+  else { msg('失败：' + (d.error || '')); }
 }
 async function blastMail() {
   if (!confirm('给全部玩家各发一封同样的邮件？')) return;
   const d = await j('/api/mail/blast', {method:'POST', body: JSON.stringify(mailBody(null))});
   msg(d.ok ? ('已发给 ' + d.sent + ' 个玩家') : ('失败：' + (d.error || '')));
 }
+const _t = new URLSearchParams(location.search).get('tab');
+if (_t === 'mail') { showPage('mail'); }
 loadSettings();
 
 </script></body></html>

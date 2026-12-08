@@ -260,6 +260,38 @@ def _next_mail_id(player_id):
     return nid
 
 
+_VALID_ITEM_IDS = None
+
+
+def _valid_item_ids():
+    """配置表里存在的物品 ID 集合（进程内只构建一次，约 6ms）。"""
+    global _VALID_ITEM_IDS
+    if _VALID_ITEM_IDS is None:
+        ids = set()
+        try:
+            for r in ce.res["Item"]["item"]["datas"]:
+                ids.add(int(r["i_d"]))
+        except Exception:
+            logger.exception("load item ids failed")
+        _VALID_ITEM_IDS = ids
+    return _VALID_ITEM_IDS
+
+
+def _bad_item_ids(items):
+    """返回 items 里不存在于配置表的物品 ID 列表（空列表=全部合法）。"""
+    ids = _valid_item_ids()
+    bad = []
+    for item_id, _num in items or []:
+        try:
+            iid = int(item_id)
+        except Exception:
+            bad.append(item_id)
+            continue
+        if iid not in ids:
+            bad.append(iid)
+    return bad
+
+
 def _build_mail(mail_id, sender, title, content, items, overdue_day=3650):
     mail = MailBriefData()
     mail.mail_id = int(mail_id)
@@ -305,6 +337,12 @@ async def api_settings_post(request: Request):
         payload["allow_register"] = bool(body.get("allow_register"))
     wm = body.get("welcome_mail")
     if isinstance(wm, dict):
+        _bad = _bad_item_ids(_parse_items(wm.get("items_text")))
+        if _bad:
+            return JSONResponse(
+                {"ok": False, "error": "欢迎邮件附件里有不存在的物品 ID：%s" % ", ".join(str(x) for x in _bad[:10])},
+                status_code=400,
+            )
         payload["welcome_mail"] = {
             "sender": str(wm.get("sender") or "aac"),
             "title": str(wm.get("title") or "of-ps"),
@@ -393,6 +431,13 @@ async def api_mail_send(request: Request):
     content = str(body.get("content") if body.get("content") is not None else wm.get("content") or "")
     sender = str(body.get("sender") or wm.get("sender") or "aac")
     items = _parse_items(body.get("items_text")) or list(wm.get("items") or [])
+    if not body.get("skip_check"):
+        bad = _bad_item_ids(items)
+        if bad:
+            return JSONResponse(
+                {"ok": False, "error": "物品 ID 在配置表里不存在：%s" % ", ".join(str(x) for x in bad[:10])},
+                status_code=400,
+            )
     try:
         mail_id = _next_mail_id(uid)
         mail = _build_mail(mail_id, sender, title, content, items, wm.get("overdue_day", 3650))
@@ -415,6 +460,13 @@ async def api_mail_blast(request: Request):
     content = str(body.get("content") if body.get("content") is not None else wm.get("content") or "")
     sender = str(body.get("sender") or wm.get("sender") or "aac")
     items = _parse_items(body.get("items_text")) or list(wm.get("items") or [])
+    if not body.get("skip_check"):
+        bad = _bad_item_ids(items)
+        if bad:
+            return JSONResponse(
+                {"ok": False, "error": "物品 ID 在配置表里不存在：%s" % ", ".join(str(x) for x in bad[:10])},
+                status_code=400,
+            )
     sent, failed = [], []
     for p in _players():
         try:
@@ -576,6 +628,7 @@ th { color:#8a93a6; font-weight:500; }
         <textarea id="mtContent" rows="3" placeholder="正文" style="width:100%"></textarea>
         <div class="row" style="margin-top:8px">
           <textarea id="mtItems" rows="2" placeholder="附件：每行「物品ID 数量」" style="width:100%"></textarea>
+          <label class="tip" style="display:block;margin-top:6px"><input type="checkbox" id="skipChk"> 跳过物品校验（仅测试用，会发出配置表里不存在的 ID）</label>
         </div>
         <div class="row" style="margin-bottom:0">
           <button class="primary" onclick="sendMail()">发送给选中玩家</button>
@@ -691,7 +744,8 @@ function mailBody(uid) {
     title: document.getElementById('mtTitle').value.trim(),
     content: document.getElementById('mtContent').value,
     sender: document.getElementById('mtSender').value.trim(),
-    items_text: document.getElementById('mtItems').value
+    items_text: document.getElementById('mtItems').value,
+    skip_check: !!(document.getElementById('skipChk') && document.getElementById('skipChk').checked)
   };
   if (uid) body.uid = uid;
   return body;

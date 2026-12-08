@@ -1,0 +1,240 @@
+{
+ "generated_at": "2026-12-08 11:54:22",
+ "total_items": 11483,
+ "categories": [
+  {
+   "file": "角色.json",
+   "name": "角色",
+   "count": 36,
+   "shop": true
+  },
+  {
+   "file": "角色养成材料.json",
+   "name": "角色养成材料",
+   "count": 78,
+   "shop": true
+  },
+  {
+   "file": "武器模块.json",
+   "name": "武器模块",
+   "count": 400,
+   "shop": true
+  },
+  {
+   "file": "铭文.json",
+   "name": "铭文",
+   "count": 50,
+   "shop": true
+  },
+  {
+   "file": "武器与防具.json",
+   "name": "武器与防具",
+   "count": 1272,
+   "shop": true
+  },
+  {
+   "file": "时装.json",
+   "name": "时装",
+   "count": 557,
+   "shop": true
+  },
+  {
+   "file": "头像与名片.json",
+   "name": "头像与名片",
+   "count": 208,
+   "shop": true
+  },
+  {
+   "file": "头像框.json",
+   "name": "头像框",
+   "count": 62,
+   "shop": true
+  },
+  {
+   "file": "雨伞.json",
+   "name": "雨伞",
+   "count": 240,
+   "shop": true
+  },
+  {
+   "file": "挂坠.json",
+   "name": "挂坠",
+   "count": 38,
+   "shop": true
+  },
+  {
+   "file": "宠物.json",
+   "name": "宠物",
+   "count": 72,
+   "shop": true
+  },
+  {
+   "file": "家具.json",
+   "name": "家具",
+   "count": 1023,
+   "shop": true
+  },
+  {
+   "file": "星符.json",
+   "name": "星符",
+   "count": 8,
+   "shop": true
+  },
+  {
+   "file": "礼包.json",
+   "name": "礼包",
+   "count": 296,
+   "shop": true
+  },
+  {
+   "file": "音乐唱片.json",
+   "name": "音乐唱片",
+   "count": 25,
+   "shop": true
+  },
+  {
+   "file": "映像.json",
+   "name": "映像",
+   "count": 171,
+   "shop": true
+  },
+  {
+   "file": "手机壳.json",
+   "name": "手机壳",
+   "count": 182,
+   "shop": true
+  },
+  {
+   "file": "动作.json",
+   "name": "动作",
+   "count": 87,
+   "shop": true
+  },
+  {
+   "file": "表情.json",
+   "name": "表情",
+   "count": 251,
+   "shop": true
+  },
+  {
+   "file": "食物与食材.json",
+   "name": "食物与食材",
+   "count": 213,
+   "shop": true
+  },
+  {
+   "file": "鱼饵.json",
+   "name": "鱼饵",
+   "count": 6,
+   "shop": true
+  },
+  {
+   "file": "货币.json",
+   "name": "货币",
+   "count": 91,
+   "shop": true
+  },
+  {
+   "file": "资源.json",
+   "name": "资源",
+   "count": 3,
+   "shop": true
+  },
+  {
+   "file": "消耗与功能道具.json",
+   "name": "消耗与功能道具",
+   "count": 77,
+   "shop": true
+  },
+  {
+   "file": "染色剂.json",
+   "name": "染色剂",
+   "count": 130,
+   "shop": true
+  },
+  {
+   "file": "手工艺制作饰品.json",
+   "name": "手工艺制作饰品",
+   "count": 24,
+   "shop": true
+  },
+  {
+   "file": "手工艺饰品制作材料.json",
+   "name": "手工艺饰品制作材料",
+   "count": 15,
+   "shop": true
+  },
+  {
+   "file": "纺织材料.json",
+   "name": "纺织材料",
+   "count": 46,
+   "shop": true
+  },
+  {
+   "file": "掉落与素材.json",
+   "name": "掉落与素材",
+   "count": 266,
+   "shop": true
+  },
+  {
+   "file": "杂货商店.json",
+   "name": "杂货商店",
+   "count": 32,
+   "shop": true
+  },
+  {
+   "file": "生活玩法技能书.json",
+   "name": "生活玩法技能书",
+   "count": 18,
+   "shop": true
+  },
+  {
+   "file": "考古.json",
+   "name": "考古",
+   "count": 530,
+   "shop": true
+  },
+  {
+   "file": "场地地标.json",
+   "name": "场地地标",
+   "count": 102,
+   "shop": true
+  },
+  {
+   "file": "天赋属性.json",
+   "name": "天赋属性",
+   "count": 567,
+   "shop": true
+  },
+  {
+   "file": "_不可发放_收藏与书信.json",
+   "name": "_不可发放_收藏与书信",
+   "count": 3970,
+   "shop": false
+  },
+  {
+   "file": "_不可发放_邮件模板.json",
+   "name": "_不可发放_邮件模板",
+   "count": 8,
+   "shop": false
+  },
+  {
+   "file": "_不可发放_其他.json",
+   "name": "_不可发放_其他",
+   "count": 0,
+   "shop": false
+  },
+  {
+   "file": "头衔徽章.json",
+   "name": "头衔徽章",
+   "count": 252,
+   "shop": true
+  },
+  {
+   "file": "解锁系统功能.json",
+   "name": "解锁系统功能",
+   "count": 77,
+   "shop": true
+  }
+ ]
+}

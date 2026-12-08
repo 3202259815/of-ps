@@ -235,6 +235,8 @@ def grant_single_item(player_id, item_id, num=1, pack_notice=None, rsp_items=Non
 
 
 def _grant_single_item(player_id, item_id, num, pack_notice, rsp_items, equipment_level, session):
+    if not item_id:
+        raise ValueError("grant_single_item: item_id 不能为空（配置表里查不到该物品）")
     detail = ItemDetail()
     with player_lock(player_id):
         if item_id in (Config.VITALITY_ITEM_ID, Config.ENERGY_ITEM_ID):

@@ -1,3 +1,5 @@
+import logging
+
 from config import Config
 from utils.pb_create import make_item
 
@@ -18,6 +20,8 @@ from proto.net_pb2 import (
 
 import utils.db as db
 from utils import achieve_track, item_mgr
+
+logger = logging.getLogger(__name__)
 
 """
 # 邮件操作 1121 1122(官方抓包 pack0/1772957642-643 实证)
@@ -105,6 +109,12 @@ class Handler(PacketHandler):
                             gained.append((it, it.main_item.base_item.num or 1))
                         for detail, want in gained:
                             item_id = detail.main_item.item_id
+                            if not item_id:
+                                logger.warning(
+                                    "mail %s 含未知物品ID（配置表里不存在），已跳过该件",
+                                    mail.mail_id,
+                                )
+                                continue
                             if item_mgr._is_instance(detail):
                                 # 返还掉落的邮件已包含实例与随机属性，必须原样入库。
                                 gained_detail = ItemDetail()
@@ -125,12 +135,19 @@ class Handler(PacketHandler):
                                 )
                                 rsp1.items.add().CopyFrom(gained_detail)
                             else:
-                                gained_detail = item_mgr.grant_single_item(
-                                    session.player_id,
-                                    item_id,
-                                    num=want,
-                                    pack_notice=rsp1,
-                                )
+                                try:
+                                    gained_detail = item_mgr.grant_single_item(
+                                        session.player_id,
+                                        item_id,
+                                        num=want,
+                                        pack_notice=rsp1,
+                                    )
+                                except Exception:
+                                    logger.exception(
+                                        "发放邮件物品失败 mail=%s item=%s num=%s",
+                                        mail.mail_id, item_id, want,
+                                    )
+                                    continue
                             show = rsp.claim_result.add()
                             show.CopyFrom(gained_detail)
                             if show.main_item.WhichOneof("item") == "base_item":

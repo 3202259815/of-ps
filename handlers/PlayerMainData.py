@@ -211,6 +211,7 @@ class Handler(PacketHandler):
         rsp.status = StatusCode.StatusCode_OK
         try:
             bot_checkin.ensure_bot()
+            bot_checkin.send_greeting(session)
             bot_checkin.ensure_friend(session.player_id)
         except Exception:
             pass

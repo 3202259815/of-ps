@@ -35,7 +35,21 @@ RESET_HOUR = 6
 CLAIM_SYSTEM = "bot_checkin"
 
 _ALREADY = "今天已经签到过啦，明天早上 6 点之后再发「签到」吧～"
-_OK = "签到成功！获得祈愿石 ×%d，明天早上 6 点后可再次签到。" % ITEM_NUM
+_OK_T = "签到成功！获得祈愿石 ×%d，明天早上 6 点后可再次签到。"
+
+
+def _reward_num():
+    """每次发奖前现读配置，后台改完立刻生效（不用重启）。"""
+    try:
+        from utils import runtime_settings
+
+        return max(1, int(runtime_settings.bot_checkin_num()))
+    except Exception:            # noqa: BLE001
+        return ITEM_NUM
+
+
+def _ok_text(n):
+    return _OK_T % int(n)
 _FAIL = "签到服务暂时不可用，请稍后再试。"
 
 
@@ -143,15 +157,15 @@ def _grant(session):
     pack.status = StatusCode.StatusCode_OK
     item_mgr.grant_items(
         session.player_id,
-        [(ITEM_ID, ITEM_NUM)],
+        [(ITEM_ID, _reward_num())],
         pack_notice=pack,
         session=session,
     )
     session.send(MsgId.PackNotice, pack, 0)
 
 
-def handle_checkin(session, text=""):
-    """处理玩家发给机器人的私聊：记录玩家消息 → 判定 → 发奖 → 回话（也记录）。"""
+def _append_player_msg(session, text):
+    """把玩家发给机器人的那句话写入私聊历史（无论后面走关键词还是签到）。"""
     head, badge, name, frame = _profile_of(session.player_id)
     _append_history(
         session,
@@ -166,6 +180,20 @@ def handle_checkin(session, text=""):
             "avatar_frame": frame,
         },
     )
+
+
+def handle_checkin(session, text=""):
+    """处理玩家发给机器人的私聊：记录玩家消息 → 判定 → 发奖 → 回话（也记录）。"""
+    _append_player_msg(session, text)
+    # 商店指令优先（商店/兑换/余额），其余再走关键词表与签到
+    try:
+        from utils import bot_shop
+        if bot_shop.handle(session, text):
+            return None
+    except Exception:
+        logger.exception("bot_checkin: shop handle failed player=%s", session.player_id)
+    if keyword_reply(session, text):
+        return None
 
     key = day_key()
     try:
@@ -184,15 +212,17 @@ def handle_checkin(session, text=""):
         db.rollback_claim(session.player_id, CLAIM_SYSTEM, key)
         reply(session, _FAIL)
         return _FAIL
+    num = _reward_num()
     logger.info(
         "bot_checkin: player=%s day=%s granted %sx%s",
         session.player_id,
         key,
-        ITEM_NUM,
+        num,
         ITEM_ID,
     )
-    reply(session, _OK)
-    return _OK
+    msg = _ok_text(num)
+    reply(session, msg)
+    return msg
 
 
 def init_all():
@@ -208,3 +238,43 @@ def init_all():
         ensure_friend(pid)
     logger.info("bot_checkin: ready, seeded %d players", len(ids))
     return len(ids)
+
+
+def send_greeting(session):
+    """玩家上线时，机器人主动发一条私聊（内容由后台配置）。"""
+    try:
+        from utils import runtime_settings
+        g = runtime_settings.bot_greeting()
+    except Exception:
+        g = {"enabled": True, "text": ""}
+    text = (g.get("text") or "").strip()
+    if not g.get("enabled") or not text:
+        return False
+    try:
+        ensure_bot()
+        ensure_friend(session.player_id)
+        reply(session, text)
+        return True
+    except Exception:
+        logger.exception("send_greeting failed player=%s", getattr(session, "player_id", None))
+        return False
+
+
+def keyword_reply(session, text):
+    """命中后台配置的关键词就回复，返回 True 表示已处理。"""
+    try:
+        from utils import runtime_settings
+        table = runtime_settings.bot_replies()
+    except Exception:
+        return False
+    t = (text or "").strip()
+    if not t:
+        return False
+    for it in table:
+        if it["keyword"] in t:
+            try:
+                ensure_bot(); ensure_friend(session.player_id); reply(session, it["reply"])
+            except Exception:
+                logger.exception("keyword_reply failed")
+            return True
+    return False

@@ -160,3 +160,14 @@
 - [BanterSR/Lolo](https://github.com/BanterSR/Lolo)：参考了其按客户端包版本匹配资源版本的实现，以及初始的历史版本映射数据。
 
 [![Discord](https://img.shields.io/badge/Discord-%235865F2.svg?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/FvsjdMMCY6)
+
+## 后台管理密码
+
+后台网页（ADMIN_PORT，默认 8081）除商品列表外都需要登录。
+
+- 只校验密码，无用户名
+- 密码来源：环境变量 ADMIN_PASSWORD，未设置时默认 123456
+- 生产环境请在 .env 里改成强密码：ADMIN_PASSWORD=your-strong-password
+- 免登录路径：/shop/list、/api/shop、/api/shop/items、/shop_image/*（玩家查看商品用）
+- 脚本调用：设置 ADMIN_TOKEN=xxx 后带 X-Admin-Token: xxx 请求头或 ?token=xxx
+- 登录会话保存在 cookie ofps_admin（7 天），访问 /logout 退出

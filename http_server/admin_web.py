@@ -5,12 +5,18 @@
 """
 import json
 import logging
+import hashlib
+import hmac
+import html
+import mimetypes
 import os
 import threading
 
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from urllib.parse import parse_qs, quote
+from fastapi.staticfiles import StaticFiles
 
 import utils.cmd_exec as ce
 from config import Config
@@ -18,6 +24,15 @@ from config import Config
 logger = logging.getLogger("admin")
 
 app = FastAPI(title="of-ps admin", docs_url=None, redoc_url=None)
+
+# 商品图标（从 bundle 导出，按商店分类分目录）：/shop_image/<分类>/<物品ID>.webp
+_SHOP_IMG_DIR = os.path.join(str(getattr(Config, "RESOURCES_PATH", "resources")), "shop_image")
+mimetypes.add_type("image/webp", ".webp")
+try:
+    os.makedirs(_SHOP_IMG_DIR, exist_ok=True)
+    app.mount("/shop_image", StaticFiles(directory=_SHOP_IMG_DIR), name="shop_image")
+except Exception:      # noqa: BLE001
+    logger.exception("admin: /shop_image 挂载失败（%s）", _SHOP_IMG_DIR)
 
 _ITEMS = None          # [{id, tag, quality, name, desc}]
 _ITEMS_LOCK = threading.Lock()
@@ -555,7 +570,7 @@ th { color:#8a93a6; font-weight:500; }
   <h1>开放空间 · 后台管理</h1>
   <nav>
     <button id="tab-items" class="on" onclick="showPage('items')">发放物品</button>
-    <button id="tab-mail" onclick="showPage('mail')">邮箱系统</button>
+    <button id="tab-mail" onclick="showPage('mail')">邮箱系统</button><a href="/bot" style="margin-left:18px;color:#9aa4b2;text-decoration:none;font-size:14px">签到机器人</a><a href="/shop" style="margin-left:14px;color:#9aa4b2;text-decoration:none;font-size:14px">商店</a>
   </nav>
   <span class="badge" id="stat">加载中…</span>
 </header>
@@ -784,9 +799,1034 @@ loadSettings();
 
 def start(port: int = None):
     port = int(port or getattr(Config, "ADMIN_PORT", 8081) or 8081)
+    # 预热：商店分类文件(39 个)与物品名表(8MB)首次读要 0.7s+，提前加载，页面首屏就是毫秒级
+    try:
+        _load_shop()
+        _shop_flat()
+        _load_items()
+        logger.info("admin: 商店索引预热完成")
+    except Exception:            # noqa: BLE001
+        logger.exception("admin: 商店索引预热失败")
     logger.info("admin web on http://0.0.0.0:%s", port)
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning", log_config=None)
 
 
 def start_in_thread(port: int = None):
     threading.Thread(target=start, args=(port,), daemon=True, name="admin-web").start()
+
+
+@app.get("/api/bot")
+async def api_bot_get(request: Request):
+    from utils import runtime_settings
+    return JSONResponse({
+        "ok": True,
+        "bot_greeting": runtime_settings.bot_greeting(),
+        "bot_replies": runtime_settings.bot_replies(),
+        "bot_checkin_num": runtime_settings.bot_checkin_num(),
+    })
+
+
+@app.post("/api/bot")
+async def api_bot_set(request: Request):
+    from utils import runtime_settings
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    g = body.get("bot_greeting") or {}
+    text = str(g.get("text") or "")
+    if len(text) > 500:
+        return JSONResponse({"ok": False, "error": "消息内容太长（最多 500 字）"}, status_code=400)
+    reps = []
+    for it in (body.get("bot_replies") or []):
+        kw = str(it.get("keyword") or "").strip()
+        rp = str(it.get("reply") or "")
+        if kw and rp:
+            reps.append({"keyword": kw[:32], "reply": rp[:500]})
+    num = body.get("bot_checkin_num")
+    if num is not None and str(num).strip() != "":
+        try:
+            num = int(num)
+        except Exception:            # noqa: BLE001
+            return JSONResponse({"ok": False, "error": "签到奖励数量必须是整数"}, status_code=400)
+        if num < 1 or num > 1000000:
+            return JSONResponse({"ok": False, "error": "签到奖励数量必须在 1 ~ 1000000 之间"}, status_code=400)
+    runtime_settings.save(bot_greeting={"enabled": bool(g.get("enabled", True)), "text": text}, bot_replies=reps)
+    if num is not None and str(num).strip() != "":
+        runtime_settings.save(bot_checkin_num=int(num))
+    return JSONResponse({
+        "ok": True,
+        "bot_greeting": runtime_settings.bot_greeting(),
+        "bot_replies": runtime_settings.bot_replies(),
+        "bot_checkin_num": runtime_settings.bot_checkin_num(),
+    })
+
+
+BOT_PAGE = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<title>签到助手 · 设置</title><style>
+body{background:#12141a;color:#e6e6e6;font:14px/1.6 system-ui;margin:0;padding:24px}
+h1{font-size:18px;margin:0 0 16px}.box{background:#1b1e26;border:1px solid #2a2f3a;border-radius:8px;padding:16px;max-width:760px;margin-bottom:16px}
+label{display:block;margin:10px 0 6px;color:#9aa4b2}
+textarea,input{background:#0f1116;color:#e6e6e6;border:1px solid #2a2f3a;border-radius:6px;padding:9px}
+textarea{width:100%;height:90px}input.kw{width:180px}input.rp{width:420px}
+button{background:#2f81f7;color:#fff;border:0;border-radius:6px;padding:8px 16px;cursor:pointer;margin-right:8px}
+button.del{background:#8b2c2c}button.ghost{background:#30363d}
+.row{display:flex;gap:8px;margin-bottom:8px;align-items:flex-start}
+#st{margin-left:10px;color:#7ee787}.tip{color:#6b7280;font-size:12px}</style></head><body>
+<h1>开放空间 · 签到助手</h1>
+<div class="box">
+<label><input type="checkbox" id="en"> 玩家上线时自动发送消息</label>
+<label>上线问候内容</label><textarea id="tx"></textarea>
+</div>
+<div class="box">
+<b>每日签到</b>
+<div class="tip">玩家私聊机器人发送「签到」即可领取，每天凌晨 6 点后可再领一次。</div>
+<label>每次签到发放的祈愿石数量（物品 ID 125）</label>
+<input id="cnum" type="number" min="1" max="1000000" step="1" style="width:140px" value="100">
+<span class="tip" id="cnumtip" style="margin-left:10px"></span>
+</div>
+<div class="box">
+<b>关键词回复</b><div class="tip">玩家私聊机器人时，消息里包含关键词就回应对应内容（从上到下匹配，命中即停）</div>
+<div id="rows" style="margin-top:12px"></div>
+<button class="ghost" onclick="addRow('','')">+ 添加一条</button>
+</div>
+<div><button onclick="save()">保存全部</button><span id="st"></span></div>
+<script>
+function addRow(k,r){const d=document.createElement('div');d.className='row';
+d.innerHTML='<input class="kw" placeholder="关键词，如：帮助" value="'+k.replace(/"/g,'&quot;')+'"><input class="rp" placeholder="回复内容" value="'+r.replace(/"/g,'&quot;')+'"><button class="del" onclick="this.parentNode.remove()">删除</button>';
+document.getElementById('rows').appendChild(d);}
+async function load(){const r=await fetch('/api/bot');const j=await r.json();
+const g=j.bot_greeting||{};document.getElementById('en').checked=!!g.enabled;document.getElementById('tx').value=g.text||'';
+document.getElementById('cnum').value=(j.bot_checkin_num==null?100:j.bot_checkin_num);
+document.getElementById('rows').innerHTML='';((j.bot_replies)||[]).forEach(it=>addRow(it.keyword||'',it.reply||''));}
+function rows(){return Array.from(document.querySelectorAll('#rows .row')).map(d=>({keyword:d.querySelector('.kw').value.trim(),reply:d.querySelector('.rp').value})).filter(x=>x.keyword&&x.reply);}
+async function save(){const body={bot_greeting:{enabled:document.getElementById('en').checked,text:document.getElementById('tx').value},bot_replies:rows(),bot_checkin_num:document.getElementById('cnum').value};
+const r=await fetch('/api/bot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+const j=await r.json();document.getElementById('st').textContent=j.ok?('已保存（签到 '+j.bot_checkin_num+' 个，关键词 '+rows().length+' 条）'):('保存失败：'+(j.error||r.status));}
+load();</script></body></html>"""
+
+
+@app.get("/bot", response_class=HTMLResponse)
+async def bot_page():
+    return HTMLResponse(BOT_PAGE)
+
+
+# ---------------- 商店：商品列表 + 分类定价 ----------------
+
+_SHOP_INDEX = None
+_SHOP_CATS = {}
+_SHOP_LOCK = threading.Lock()
+
+
+def _load_shop():
+    """读 resources/shop/index.json 与各分类文件（进程内缓存）。"""
+    global _SHOP_INDEX, _SHOP_CATS
+    with _SHOP_LOCK:
+        if _SHOP_INDEX is not None:
+            return _SHOP_INDEX, _SHOP_CATS
+        folder = _res_path("shop")
+        idx = {"total_items": 0, "categories": []}
+        cats = {}
+        try:
+            with open(os.path.join(folder, "index.json"), encoding="utf-8") as fp:
+                idx = json.load(fp) or idx
+        except Exception as exc:            # noqa: BLE001
+            logger.warning("shop: load index.json failed: %s", exc)
+        for entry in (idx.get("categories") or []):
+            name = str(entry.get("name") or "").strip()
+            fname = str(entry.get("file") or "").strip()
+            if not name or not fname:
+                continue
+            if name.startswith("_不可发放_"):
+                continue
+            try:
+                with open(os.path.join(folder, fname), encoding="utf-8") as fp:
+                    data = json.load(fp) or {}
+            except Exception as exc:            # noqa: BLE001
+                logger.warning("shop: load %s failed: %s", fname, exc)
+                continue
+            items = data.get("items") or []
+            cats[name] = {
+                "category": name,
+                "count": len(items),
+                "sellable": bool(entry.get("shop", True)),
+                "items": items,
+            }
+        _SHOP_INDEX, _SHOP_CATS = idx, cats
+        logger.info("shop: %d categories, %d items", len(cats), sum(c["count"] for c in cats.values()))
+        return _SHOP_INDEX, _SHOP_CATS
+
+
+def _shop_currency_info() -> dict:
+    from utils import runtime_settings
+    cid = runtime_settings.shop_currency()
+    name = ""
+    for row in _load_items():
+        try:
+            if int(row.get("id") or 0) == cid:
+                name = row.get("name") or ""
+                break
+        except Exception:            # noqa: BLE001
+            continue
+    return {"id": cid, "name": name or "祈愿石"}
+
+
+def _shop_payload(only_category: str = "") -> dict:
+    """完整商品列表：每个商品带 price（= 所属分类定价）。"""
+    from utils import runtime_settings
+
+    _idx, cats = _load_shop()
+    default = runtime_settings.shop_default_price()
+    prices = runtime_settings.shop_prices()
+    out, total = [], 0
+    for name, c in cats.items():
+        if only_category and name != only_category:
+            continue
+        price = prices.get(name, default)
+        items = []
+        for it in c["items"]:
+            row = dict(it)
+            row["price"] = price
+            items.append(row)
+        total += len(items)
+        out.append({
+            "category": name,
+            "count": len(items),
+            "price": price,
+            "sellable": bool(c.get("sellable", True)),
+            "items": items,
+        })
+    return {
+        "ok": True,
+        "currency": _shop_currency_info(),
+        "default_price": default,
+        "total_items": total,
+        "categories": out,
+    }
+
+
+@app.get("/shop/list", response_class=HTMLResponse)
+async def shop_list(request: Request, category: str = ""):
+    fmt = (request.query_params.get("format") or request.query_params.get("fmt") or "").lower()
+    if fmt in ("json", "1", "true"):
+        return JSONResponse(_shop_payload(category))
+    return HTMLResponse(SHOP_LIST_PAGE)
+
+
+@app.get("/api/shop")
+async def api_shop_get(all: int = 0):
+    from utils import runtime_settings
+
+    _idx, cats = _load_shop()
+    default = runtime_settings.shop_default_price()
+    prices = runtime_settings.shop_prices()
+    # 件数按「有图标、可上架、未下架」统计，与列表页默认口径一致
+    cats_off = runtime_settings.shop_cats_off()
+    items_off = runtime_settings.shop_items_off()
+    counts = {}
+    for r in _shop_flat():
+        if r["has_icon"] and int(r["id"]) not in items_off:
+            counts[r["category"]] = counts.get(r["category"], 0) + 1
+    qtys = runtime_settings.shop_qty()
+    rows = []
+    for name, c in cats.items():
+        cnt = counts.get(name, 0)
+        off = 1 if name in cats_off else 0
+        if not cnt and not off:
+            continue
+        if not all and off:
+            continue
+        rows.append({
+            "category": name,
+            "count": cnt,
+            "price": prices.get(name, default),
+            "qty": max(1, qtys.get(name, 1)),
+            "sellable": bool(c.get("sellable", True)),
+            "off": off,
+        })
+    return JSONResponse({
+        "ok": True,
+        "total_items": sum(r["count"] for r in rows),
+        "currency": _shop_currency_info(),
+        "default_price": default,
+        "default_qty": 1,
+        "shop_prices": {str(k): v for k, v in prices.items()},
+        "shop_qty": {str(k): v for k, v in qtys.items()},
+        "cats_off": {str(k): 1 for k in cats_off},
+        "items_off": {str(k): 1 for k in items_off},
+        "item_prices": {str(k): v for k, v in runtime_settings.shop_item_prices().items()},
+        "item_qty": {str(k): v for k, v in runtime_settings.shop_item_qty().items()},
+        "categories": rows,
+    })
+
+
+@app.post("/api/shop/prices")
+async def api_shop_prices(request: Request):
+    from utils import runtime_settings
+
+    def _int(v, name, low, high):
+        try:
+            n = int(v)
+        except Exception:            # noqa: BLE001
+            raise ValueError("%s 必须是整数" % name)
+        if n < low or n > high:
+            raise ValueError("%s 超出范围：%s" % (name, n))
+        return n
+
+    try:
+        body = await request.json()
+    except Exception:            # noqa: BLE001
+        body = {}
+    try:
+        prices = {}
+        for k, v in (body.get("prices") or {}).items():
+            prices[str(k)] = _int(v, "分类价格", 0, 10 ** 9)
+        qty = {}
+        for k, v in (body.get("qty") or {}).items():
+            qty[str(k)] = _int(v, "分类每份数量", 1, 10 ** 6)
+        item_prices = {}
+        for k, v in (body.get("item_prices") or {}).items():
+            if not str(k).strip().isdigit():
+                continue
+            item_prices[str(int(k))] = _int(v, "单品价格", 0, 10 ** 9)
+        item_qty = {}
+        for k, v in (body.get("item_qty") or {}).items():
+            if not str(k).strip().isdigit():
+                continue
+            item_qty[str(int(k))] = _int(v, "单品每份数量", 1, 10 ** 6)
+        cats_off = {}
+        for k in (body.get("cats_off") or []):
+            name = str(k).strip()
+            if name:
+                cats_off[name] = 1
+        items_off = {}
+        for k in (body.get("items_off") or []):
+            kk = str(k).strip()
+            if kk.isdigit():
+                items_off[str(int(kk))] = 1
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    runtime_settings.save(shop_prices=prices, shop_qty=qty,
+                          shop_item_prices=item_prices, shop_item_qty=item_qty,
+                          shop_cats_off=cats_off, shop_items_off=items_off)
+    try:
+        from utils import bot_shop
+        bot_shop.reload()
+    except Exception:            # noqa: BLE001
+        pass
+    return JSONResponse({
+        "ok": True,
+        "prices": runtime_settings.shop_prices(),
+        "qty": runtime_settings.shop_qty(),
+        "item_prices": {str(k): v for k, v in runtime_settings.shop_item_prices().items()},
+        "item_qty": {str(k): v for k, v in runtime_settings.shop_item_qty().items()},
+    })
+
+
+SHOP_PAGE = """<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>商店定价 · 开放空间</title>
+<style>
+:root{--bg:#0e1015;--card:#171a21;--line:#2a2f3a;--txt:#e8ecf3;--dim:#8b94a6;--acc:#2f6fed;--ok:#3fbf7f;--warn:#f0b429;--bad:#e05561}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+a{color:#79a8ff;text-decoration:none}
+header{display:flex;align-items:center;gap:14px;padding:14px 22px;border-bottom:1px solid var(--line);background:#12141a;position:sticky;top:0;z-index:5}
+header h1{font-size:16px;margin:0;font-weight:600;letter-spacing:.3px}
+header .meta{color:var(--dim);font-size:12px}
+header .sp{flex:1}
+.wrap{display:grid;grid-template-columns:276px 1fr;gap:16px;padding:16px 22px 96px}
+aside{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;align-self:start;position:sticky;top:74px}
+aside .hd{padding:10px 12px;border-bottom:1px solid var(--line);display:flex;gap:8px}
+aside input{width:100%;background:#0f1116;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:13px}
+.cats{max-height:calc(100vh - 160px);overflow:auto;padding:6px}
+.cat{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;cursor:pointer;color:#c9d2e0}
+.cat:hover{background:#1f2430}
+.cat.on{background:var(--acc);color:#fff}
+.cat.off{opacity:.5}
+.cat .n{color:inherit;opacity:.75;font-size:12px;white-space:nowrap}
+.cat .nr{display:flex;align-items:center;gap:6px}
+.tag-off{background:#3a2027;color:#ff8d96;border:1px solid #5c2b33;border-radius:6px;padding:0 5px;font-size:11px;line-height:17px}
+main{min-width:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+.card h2{margin:0 0 4px;font-size:15px;display:flex;align-items:center;gap:10px}
+.card .sub{color:var(--dim);font-size:12px;margin-bottom:12px}
+.row{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end}
+.field{display:flex;flex-direction:column;gap:6px}
+.field label{color:var(--dim);font-size:12px}
+.field input{width:170px;background:#0f1116;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13px}
+.field input:focus{border-color:var(--acc);outline:none}
+.hint{color:#6f7a8d;font-size:12px;margin-top:10px}
+.badge{display:inline-flex;align-items:center;gap:6px;background:#12161e;border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:12px;color:#b8c2d2}
+.badge b{color:var(--ok);font-weight:600}
+.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0 12px}
+.toolbar input[type=text]{flex:1;min-width:200px;background:#0f1116;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.toolbar label{display:flex;gap:6px;align-items:center;color:var(--dim);font-size:12px;white-space:nowrap}
+button{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:8px 14px;cursor:pointer;font-size:13px}
+button.ghost{background:#222836;color:#cfd7e5}
+button.danger{background:#7d2b33;color:#ffd7da}
+button:disabled{opacity:.45;cursor:not-allowed}
+table{width:100%;border-collapse:collapse}
+th,td{padding:9px 10px;border-bottom:1px solid #232833;font-size:13px;text-align:left}
+th{color:var(--dim);font-weight:500;font-size:12px;background:#12151c;position:sticky;top:0}
+td.r,th.r{text-align:right}
+td.c,th.c{text-align:center}
+tr:hover td{background:#1a1f28}
+tr.row-off td{opacity:.55}
+.it input[type=number]{width:104px;background:#0f1116;color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font-size:12px}
+.it input::placeholder{color:#4f5866}
+.pager{display:flex;gap:8px;align-items:center;justify-content:flex-end;padding-top:10px;color:var(--dim);font-size:12px}
+footer{position:fixed;left:0;right:0;bottom:0;background:#12141a;border-top:1px solid var(--line);padding:10px 22px;display:flex;gap:12px;align-items:center;z-index:6}
+footer .dirty{color:var(--warn);font-size:12px}
+footer .sp{flex:1}
+#toast{position:fixed;left:50%;bottom:78px;transform:translateX(-50%) translateY(8px);background:#232a38;border:1px solid var(--line);color:#dfe6f1;padding:10px 16px;border-radius:10px;opacity:0;transition:.18s;font-size:13px;z-index:9}
+#toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+.empty{color:var(--dim);padding:26px 6px;text-align:center}
+.sw{position:relative;display:inline-block;width:38px;height:21px;vertical-align:middle}
+.sw input{opacity:0;width:0;height:0}
+.sw .tr{position:absolute;inset:0;background:#39404e;border-radius:999px;transition:.15s;cursor:pointer}
+.sw .tr:before{content:"";position:absolute;width:15px;height:15px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.15s}
+.sw input:checked + .tr{background:var(--ok)}
+.sw input:checked + .tr:before{transform:translateX(17px)}
+</style></head><body>
+<header>
+  <h1>商店定价</h1>
+  <span class="meta" id="meta"></span>
+  <span class="sp"></span>
+  <a href="/shop/list" target="_blank">商品清单 ↗</a>
+  <a href="/" target="_blank">后台首页 ↗</a>
+</header>
+
+<div class="wrap">
+  <aside>
+    <div class="hd"><input id="qcat" placeholder="搜索分类" autocomplete="off"></div>
+    <div class="cats" id="cats"><div class="empty">加载中…</div></div>
+  </aside>
+
+  <main>
+    <div class="card" id="editor">
+      <h2 id="ctitle">选择一个分类</h2>
+      <div class="sub" id="csub">左侧点分类即可改价</div>
+      <div class="row">
+        <div class="field"><label>分类单价（祈愿石 / 1 份）</label><input id="cprice" inputmode="numeric" placeholder="跟随默认"></div>
+        <div class="field"><label>每份数量（买 1 份给几个）</label><input id="cqty" inputmode="numeric" placeholder="跟随默认"></div>
+        <div class="field"><label>清空</label><button class="ghost" id="cclear">恢复默认</button></div>
+        <div class="field"><label>分类上下架</label><button id="ctoggle">下架该分类</button></div>
+      </div>
+      <div class="hint" id="ceff"></div>
+    </div>
+
+    <div class="card">
+      <h2>单品覆盖 <span class="badge" id="cstate">—</span></h2>
+      <div class="sub">留空 = 跟随分类价；右侧开关关掉 = 单品下架（玩家看不到、也兑换不了）。</div>
+      <div class="toolbar">
+        <input type="text" id="q" placeholder="搜索商品名 / 物品 ID（输入即搜）" autocomplete="off">
+        <label><input type="checkbox" id="onlyset"> 只看已单独设置</label>
+        <button class="ghost" id="ballon">本分类全部上架</button>
+        <button class="ghost" id="balloff">本分类全部下架</button>
+        <span class="badge" id="sum">—</span>
+      </div>
+      <div id="items"><div class="empty">请先在左侧选择分类</div></div>
+      <div class="pager">
+        <button class="ghost" id="bprev">上一页</button>
+        <span id="pinfo">—</span>
+        <button class="ghost" id="bnext">下一页</button>
+      </div>
+    </div>
+  </main>
+</div>
+
+<footer>
+  <button id="save">保存全部</button>
+  <button class="ghost" id="reset">放弃未保存改动</button>
+  <span class="dirty" id="dirty"></span>
+  <span class="sp"></span>
+  <span class="meta" id="cur"></span>
+</footer>
+<div id="toast"></div>
+
+<script>
+var TK=(function(){var m=location.search.match(/[?&]token=([^&]+)/);return m?("token="+m[1]):"";})();
+function api(u){return fetch(u+(u.indexOf("?")>=0?"&":"?")+TK,{cache:"no-store"}).then(function(r){return r.json();});}
+function h(s){return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];});}
+function num(v){var n=parseInt(v,10);return (isNaN(n)||n<0)?null:n;}
+function toast(t){var d=document.getElementById("toast");d.textContent=t;d.classList.add("on");clearTimeout(window.__t);window.__t=setTimeout(function(){d.classList.remove("on");},2400);}
+
+var CUR={default_price:100,default_qty:1,currency:{id:125,name:"祈愿石"}};
+var CATS=[],SEL=null;
+var P={},Q={},IP={},IQ={};        // 编辑态：分类价 / 分类份数 / 单品价 / 单品份数
+var COFF={},IOFF={};              // 编辑态：下架分类 / 下架单品
+var BASE={P:{},Q:{},IP:{},IQ:{},COFF:{},IOFF:{}};
+var PAGE=1,PSIZE=50,PAGES=1,TOTAL=0,KW="",ONLYSET=false;
+
+function clone(o){return JSON.parse(JSON.stringify(o||{}));}
+function keyCount(){
+  var sets={P:P,Q:Q,IP:IP,IQ:IQ,COFF:COFF,IOFF:IOFF},b={P:BASE.P,Q:BASE.Q,IP:BASE.IP,IQ:BASE.IQ,COFF:BASE.COFF,IOFF:BASE.IOFF};
+  var n=0,k,j,keys;
+  for(k in sets){keys={};for(j in sets[k])keys[j]=1;for(j in b[k])keys[j]=1;
+    for(j in keys)if(String(sets[k][j])!==String(b[k][j]))n++;}
+  return n;
+}
+function refreshDirty(){
+  var n=keyCount();
+  document.getElementById("dirty").textContent=n?("未保存 "+n+" 项"):"";
+}
+function refreshCatState(){
+  if(!SEL){document.getElementById("cstate").textContent="—";return;}
+  var cate=null,i;
+  for(i=0;i<CATS.length;i++)if(CATS[i].category===SEL)cate=CATS[i];
+  var isOff=!!COFF[SEL];
+  document.getElementById("cstate").innerHTML=isOff?'<span style="color:#ff8d96">该分类已下架</span>':'<span style="color:#3fbf7f">该分类上架中</span>'+(cate?(" · 可售 "+cate.count+" 件"):"");
+  var b=document.getElementById("ctoggle");
+  b.textContent=isOff?"上架该分类":"下架该分类";
+  b.className=isOff?"":"danger";
+  b.style.background=isOff?"var(--ok)":"#7d2b33";
+}
+
+function effPrice(cat,id){
+  if(id!=null&&IP[id]!=null)return IP[id];
+  if(P[cat]!=null)return P[cat];
+  return CUR.default_price;
+}
+function effQty(cat,id){
+  if(id!=null&&IQ[id]!=null)return IQ[id];
+  if(Q[cat]!=null)return Q[cat];
+  return CUR.default_qty||1;
+}
+
+function renderCats(){
+  var kw=document.getElementById("qcat").value.trim().toLowerCase();
+  var html="",shown=0;
+  for(var i=0;i<CATS.length;i++){
+    var c=CATS[i];
+    if(kw&&c.category.toLowerCase().indexOf(kw)<0)continue;
+    shown++;
+    var off=!!COFF[c.category];
+    html+="<div class=\\"cat"+(SEL===c.category?" on":"")+(off?" off":"")+"\\" data-cat=\\""+h(c.category)+"\\">"
+        +"<span>"+h(c.category)+"</span><span class=\\"nr\\">"
+        +(off?"<span class=\\"tag-off\\">下架</span>":"")
+        +"<span class=\\"n\\">"+c.count+"</span></span></div>";
+  }
+  document.getElementById("cats").innerHTML=shown?html:"<div class=\\"empty\\">没有匹配的分类</div>";
+  var els=document.querySelectorAll("#cats .cat");
+  for(var k=0;k<els.length;k++)els[k].onclick=function(){pick(this.getAttribute("data-cat"));};
+}
+
+function pick(cat){
+  SEL=cat;renderCats();
+  document.getElementById("ctitle").textContent=cat;
+  document.getElementById("csub").textContent="该分类共 "+(function(){var i;for(i=0;i<CATS.length;i++)if(CATS[i].category===cat)return CATS[i].count;return 0;})()+" 件可售商品";
+  document.getElementById("cprice").value=(P[cat]==null?"":P[cat]);
+  document.getElementById("cqty").value=(Q[cat]==null?"":Q[cat]);
+  document.getElementById("cprice").placeholder="默认 "+CUR.default_price;
+  document.getElementById("cqty").placeholder="默认 "+(CUR.default_qty||1);
+  var off=!!COFF[cat];
+  document.getElementById("ceff").innerHTML="生效价：<b>"+effPrice(cat,null)+"</b> "+h(CUR.currency.name)+" / 份，每份 <b>"+effQty(cat,null)+"</b> 个"
+    +(off?"　<span style=\\"color:#ff8d96\\">（分类已下架，玩家不可见）</span>":"");
+  refreshCatState();
+  PAGE=1;loadItems();
+}
+
+function loadItems(){
+  if(!SEL){document.getElementById("items").innerHTML="<div class=\\"empty\\">请先在左侧选择分类</div>";return;}
+  var u="/api/shop/items?category="+encodeURIComponent(SEL)+"&page="+PAGE+"&page_size="+PSIZE+"&icon_only=0&include_off=1";
+  if(KW)u+="&q="+encodeURIComponent(KW);
+  document.getElementById("items").innerHTML="<div class=\\"empty\\">加载中…</div>";
+  api(u).then(function(j){
+    if(j.ok===false){document.getElementById("items").innerHTML="<div class=\\"empty\\">"+h(j.error||"加载失败")+"</div>";return;}
+    TOTAL=j.total||0;PAGES=j.pages||1;PAGE=j.page||1;
+    var rows=(j.items||[]).filter(function(it){return !ONLYSET||(IP[it.id]!=null||IQ[it.id]!=null);});
+    var html="<table><thead><tr><th style=\\"width:76px\\">ID</th><th>名称</th>"
+      +"<th class=\\"r\\" style=\\"width:110px\\">生效单价</th><th class=\\"r\\" style=\\"width:88px\\">生效每份</th>"
+      +"<th class=\\"r\\" style=\\"width:126px\\">单独单价</th><th class=\\"r\\" style=\\"width:126px\\">单独每份</th>"
+      +"<th class=\\"c\\" style=\\"width:70px\\">上架</th><th style=\\"width:66px\\"></th></tr></thead><tbody>";
+    for(var i=0;i<rows.length;i++){
+      var it=rows[i],off=!!IOFF[it.id];
+      html+="<tr class=\\"it"+(off?" row-off":"")+"\\"><td>"+it.id+"</td><td>"+h(it.name)+"</td>"
+        +"<td class=\\"r\\">"+effPrice(SEL,it.id)+"</td><td class=\\"r\\">"+effQty(SEL,it.id)+"</td>"
+        +"<td class=\\"r\\"><input type=\\"number\\" min=\\"0\\" data-id=\\""+it.id+"\\" data-k=\\"p\\" value=\\""+(IP[it.id]==null?"":IP[it.id])+"\\" placeholder=\\"—\\"></td>"
+        +"<td class=\\"r\\"><input type=\\"number\\" min=\\"1\\" data-id=\\""+it.id+"\\" data-k=\\"q\\" value=\\""+(IQ[it.id]==null?"":IQ[it.id])+"\\" placeholder=\\"—\\"></td>"
+        +"<td class=\\"c\\"><label class=\\"sw\\"><input type=\\"checkbox\\" data-on=\\""+it.id+"\\""+(off?"":" checked")+"><span class=\\"tr\\"></span></label></td>"
+        +"<td class=\\"r\\"><button class=\\"ghost\\" data-clear=\\""+it.id+"\\" style=\\"padding:5px 8px;white-space:nowrap\\">清空</button></td></tr>";
+    }
+    html+="</tbody></table>";
+    document.getElementById("items").innerHTML=html;
+    bindItemInputs();
+    document.getElementById("pinfo").textContent="第 "+PAGE+" / "+PAGES+" 页 · 共 "+TOTAL+" 件"+(ONLYSET?"（已按单独设置过滤）":"");
+    document.getElementById("bprev").disabled=PAGE<=1;
+    document.getElementById("bnext").disabled=PAGE>=PAGES;
+    document.getElementById("sum").innerHTML="共 <b>"+TOTAL+"</b> 件 · 单独设价 <b>"+Object.keys(IP).length+"</b> · 单独设量 <b>"+Object.keys(IQ).length+"</b> · 已下架 <b>"+Object.keys(IOFF).length+"</b> 件";
+  });
+}
+
+function bindItemInputs(){
+  var els=document.querySelectorAll("#items input[type=number]");
+  for(var i=0;i<els.length;i++){
+    els[i].oninput=function(){
+      var id=parseInt(this.getAttribute("data-id"),10),k=this.getAttribute("data-k"),v=this.value.trim();
+      if(v===""){ delete (k==="p"?IP:IQ)[id]; }
+      else { var n=num(v); if(n==null){this.value="";return;} (k==="p"?IP:IQ)[id]=n; }
+      refreshDirty();
+    };
+  }
+  var sw=document.querySelectorAll("#items input[data-on]");
+  for(var s=0;s<sw.length;s++){
+    sw[s].onchange=function(){
+      var id=parseInt(this.getAttribute("data-on"),10);
+      if(this.checked)delete IOFF[id]; else IOFF[id]=1;
+      refreshDirty();loadItems();
+    };
+  }
+  var cs=document.querySelectorAll("#items [data-clear]");
+  for(var j=0;j<cs.length;j++){
+    cs[j].onclick=function(){
+      var id=parseInt(this.getAttribute("data-clear"),10);
+      delete IP[id];delete IQ[id];refreshDirty();loadItems();
+    };
+  }
+}
+
+document.getElementById("qcat").oninput=renderCats;
+var __t=null;
+document.getElementById("q").oninput=function(){
+  var v=this.value.trim();clearTimeout(__t);
+  __t=setTimeout(function(){KW=v;PAGE=1;loadItems();},250);
+};
+document.getElementById("onlyset").onchange=function(){ONLYSET=this.checked;loadItems();};
+document.getElementById("bprev").onclick=function(){if(PAGE>1){PAGE--;loadItems();}};
+document.getElementById("bnext").onclick=function(){if(PAGE<PAGES){PAGE++;loadItems();}};
+
+function refreshCatLive(){
+  if(!SEL)return;
+  var off=!!COFF[SEL];
+  document.getElementById("ceff").innerHTML="生效价：<b>"+effPrice(SEL,null)+"</b> "+h(CUR.currency.name)+" / 份，每份 <b>"+effQty(SEL,null)+"</b> 个"
+    +(off?"　<span style=\\"color:#ff8d96\\">（分类已下架，玩家不可见）</span>":"");
+  refreshCatState();
+}
+document.getElementById("cprice").oninput=function(){
+  var v=this.value.trim();
+  if(v==="")delete P[SEL]; else {var n=num(v); if(n==null){this.value="";return;} P[SEL]=n;}
+  refreshDirty();refreshCatLive();
+};
+document.getElementById("cqty").oninput=function(){
+  var v=this.value.trim();
+  if(v==="")delete Q[SEL]; else {var n=num(v); if(n==null||n<1){this.value="";return;} Q[SEL]=n;}
+  refreshDirty();refreshCatLive();
+};
+document.getElementById("cclear").onclick=function(){
+  if(!SEL)return;
+  delete P[SEL];delete Q[SEL];
+  document.getElementById("cprice").value="";document.getElementById("cqty").value="";
+  refreshDirty();refreshCatLive();
+};
+document.getElementById("ctoggle").onclick=function(){
+  if(!SEL)return;
+  if(COFF[SEL])delete COFF[SEL]; else COFF[SEL]=1;
+  refreshDirty();renderCats();refreshCatLive();
+};
+document.getElementById("balloff").onclick=function(){
+  if(!SEL)return;
+  var cs=document.querySelectorAll("#items input[data-on]:checked");
+  for(var i=0;i<cs.length;i++){IOFF[parseInt(cs[i].getAttribute("data-on"),10)]=1;}
+  if(!cs.length)toast("本页没有可下架的商品");
+  refreshDirty();loadItems();
+};
+document.getElementById("ballon").onclick=function(){
+  if(!SEL)return;
+  var cs=document.querySelectorAll("#items input[data-on]");
+  var n=0;
+  for(var i=0;i<cs.length;i++){var id=parseInt(cs[i].getAttribute("data-on"),10);if(IOFF[id]){delete IOFF[id];n++;}}
+  if(!n)toast("本页没有已下架的商品");
+  refreshDirty();loadItems();
+};
+
+document.getElementById("save").onclick=function(){
+  var btn=this;btn.disabled=true;
+  var payload={prices:P,qty:Q,item_prices:IP,item_qty:IQ,
+               cats_off:Object.keys(COFF),items_off:Object.keys(IOFF)};
+  fetch("/api/shop/prices"+(TK?("?"+TK):""),{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify(payload)})
+  .then(function(r){return r.json().then(function(j){return {s:r.status,j:j};});})
+  .then(function(o){
+    btn.disabled=false;
+    if(o.s!==200||o.j.ok===false){toast("保存失败："+(o.j.error||o.s));return;}
+    BASE={P:clone(P),Q:clone(Q),IP:clone(IP),IQ:clone(IQ),COFF:clone(COFF),IOFF:clone(IOFF)};
+    refreshDirty();toast("已保存");loadItems();
+  }).catch(function(e){btn.disabled=false;toast("保存失败："+e);});
+};
+
+document.getElementById("reset").onclick=function(){
+  P=clone(BASE.P);Q=clone(BASE.Q);IP=clone(BASE.IP);IQ=clone(BASE.IQ);
+  COFF=clone(BASE.COFF);IOFF=clone(BASE.IOFF);
+  refreshDirty();renderCats();
+  if(SEL)pick(SEL);else document.getElementById("cats").innerHTML="";
+  toast("已放弃未保存的改动");
+};
+
+function boot(){
+  api("/api/shop?all=1").then(function(j){
+    if(j.ok===false){document.body.innerHTML="<div style=\\"padding:40px;color:#f88\\">需要登录后台</div>";return;}
+    CUR={default_price:j.default_price,default_qty:j.default_qty||1,currency:j.currency||{id:0,name:"货币"}};
+    CATS=(j.categories||[]).map(function(c){return {category:c.category,count:c.count,price:c.price,qty:c.qty,off:c.off};});
+    P=clone(j.shop_prices||{});Q=clone(j.shop_qty||{});
+    IP=clone(j.item_prices||{});IQ=clone(j.item_qty||{});
+    COFF=clone(j.cats_off||{});IOFF=clone(j.items_off||{});
+    BASE={P:clone(j.shop_prices||{}),Q:clone(j.shop_qty||{}),IP:clone(j.item_prices||{}),
+          IQ:clone(j.item_qty||{}),COFF:clone(j.cats_off||{}),IOFF:clone(j.items_off||{})};
+    document.getElementById("meta").textContent="分类 "+CATS.length+" 个 · 已下架 "+Object.keys(COFF).length+" 个";
+    document.getElementById("cur").textContent="货币："+CUR.currency.name+"（ID "+CUR.currency.id+"）· 默认 "+CUR.default_price+" / 份";
+    renderCats();refreshDirty();
+    if(CATS.length)pick(CATS[0].category);
+  });
+}
+boot();
+</script></body></html>
+"""
+
+
+_SHOP_FLAT = None
+
+
+def _icon_exists(cat, item_id):
+    """该商品是否有导出好的图标（.webp 优先，兼容未压缩的 .png）。"""
+    base = os.path.join(_SHOP_IMG_DIR, str(cat))
+    for ext in (".webp", ".png"):
+        try:
+            if os.path.exists(os.path.join(base, "%d%s" % (int(item_id), ext))):
+                return True
+        except Exception:            # noqa: BLE001
+            return False
+    return False
+
+
+def _shop_flat():
+    """把分类摊平成一条记录列表（进程内缓存，供分页/搜索）。"""
+    global _SHOP_FLAT
+    _idx, cats = _load_shop()
+    with _SHOP_LOCK:
+        if _SHOP_FLAT is not None:
+            return _SHOP_FLAT
+        rows = []
+        for name, c in cats.items():
+            for it in c["items"]:
+                iid = it.get("id")
+                rows.append({
+                    "category": name,
+                    "id": iid,
+                    "name": it.get("name") or "",
+                    "desc": it.get("desc") or "",
+                    "tag": it.get("tag"),
+                    "quality": it.get("quality"),
+                    "icon": it.get("icon"),
+                    "has_icon": _icon_exists(name, iid) if iid is not None else False,
+                })
+        _SHOP_FLAT = rows
+        logger.info("shop: flat index %d rows (%d with icon)",
+                    len(rows), sum(1 for r in rows if r["has_icon"]))
+        return _SHOP_FLAT
+
+
+@app.get("/api/shop/items")
+async def api_shop_items(category: str = "", q: str = "", page: int = 1, page_size: int = 60,
+                         icon_only: int = 1, include_off: int = 0):
+    """分页取商品（服务端筛选+切片），单页返回几十条，页面不再拉 1.7MB。"""
+    from utils import runtime_settings
+
+    rows = _shop_flat()
+    cats_off = runtime_settings.shop_cats_off()
+    items_off = runtime_settings.shop_items_off()
+    if not include_off:
+        rows = [r for r in rows
+                if r["category"] not in cats_off and int(r["id"]) not in items_off]
+    if icon_only:
+        rows = [r for r in rows if r["has_icon"]]
+    cat = (category or "").strip()
+    if cat and cat not in ("全部", "all", "*"):
+        rows = [r for r in rows if r["category"] == cat]
+    kw = (q or "").strip().lower()
+    if kw:
+        rows = [r for r in rows
+                if kw in str(r["name"]).lower() or kw in str(r["id"])]
+    total = len(rows)
+    size = max(1, min(int(page_size or 60), 500))
+    pages = max(1, (total + size - 1) // size)
+    try:
+        page = int(page or 1)
+    except Exception:            # noqa: BLE001
+        page = 1
+    page = max(1, min(page, pages))
+    start = (page - 1) * size
+
+    ip = runtime_settings.shop_item_prices()
+    iq = runtime_settings.shop_item_qty()
+    items = []
+    for r in rows[start:start + size]:
+        row = dict(r)
+        try:
+            iid = int(r["id"])
+        except Exception:            # noqa: BLE001
+            iid = 0
+        row["price"] = runtime_settings.shop_price_for(r["category"], iid)
+        row["qty"] = runtime_settings.shop_qty_for(r["category"], iid)
+        row["own_price"] = ip.get(iid)
+        row["own_qty"] = iq.get(iid)
+        row["off"] = 1 if (r["category"] in cats_off or iid in items_off) else 0
+        items.append(row)
+
+    return JSONResponse({
+        "ok": True,
+        "total": total,
+        "page": page,
+        "pages": pages,
+        "page_size": size,
+        "currency": _shop_currency_info(),
+        "items": items,
+    })
+
+
+SHOP_LIST_PAGE = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<title>商店 · 商品列表</title><style>
+body{background:#12141a;color:#e6e6e6;font:14px/1.6 system-ui;margin:0;padding:20px}
+h1{font-size:18px;margin:0 0 6px}
+.wrap{display:flex;gap:16px;align-items:flex-start;margin-top:12px}
+.side{width:200px;flex:none;background:#1b1e26;border:1px solid #2a2f3a;border-radius:8px;padding:8px;max-height:74vh;overflow:auto}
+.c{padding:5px 9px;border-radius:5px;cursor:pointer;color:#b8c0cc;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c:hover{background:#242a35}.c.on{background:#2f6fed;color:#fff}
+.main{flex:1;min-width:0;background:#1b1e26;border:1px solid #2a2f3a;border-radius:8px;padding:12px}
+.bar{display:flex;gap:10px;align-items:center;margin-bottom:8px}
+input#q{flex:1;background:#0f1116;color:#e6e6e6;border:1px solid #2a2f3a;border-radius:6px;padding:7px 10px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:6px 8px;border-bottom:1px solid #232833;text-align:left;vertical-align:top}
+th{color:#8a93a6;font-weight:500;background:#1b1e26}
+td.d{color:#94a0b0;max-width:560px}
+.p{color:#ffd479;text-align:right;white-space:nowrap}
+.tip{color:#6b7280;font-size:12px}a{color:#6ea8fe}
+.pager{display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap}
+.pager button{background:#242a35;color:#cdd4de;border:1px solid #2f3745;border-radius:6px;padding:6px 12px;cursor:pointer}
+.pager button:disabled{opacity:.4;cursor:default}
+.pager select{background:#0f1116;color:#e6e6e6;border:1px solid #2a2f3a;border-radius:6px;padding:6px}
+#load{color:#8a93a6;font-size:12px;min-height:18px}
+.buy{background:#2f6fed;color:#fff;border:0;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:12px;white-space:nowrap}
+.buy:active{background:#255ecb}
+td.act{white-space:nowrap}
+td.d{min-width:200px}
+input.qty{width:46px;margin-right:5px;background:#0f1116;color:#e6e6e6;border:1px solid #2a2f3a;border-radius:6px;padding:4px 4px;text-align:center;font-size:12px}
+th.r,td.p,td.q{text-align:right;padding-right:14px}
+td.q{color:#7ee787;white-space:nowrap}
+#toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(10px);background:#2f6fed;color:#fff;padding:10px 16px;border-radius:8px;opacity:0;pointer-events:none;transition:.18s;font-size:13px;z-index:9;max-width:88vw}
+#toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+img.ico{width:46px;height:46px;object-fit:contain;border-radius:8px;background:#0f1116;border:1px solid #262c38;display:block}
+</style></head><body>
+<h1>开放空间 · 商品列表</h1>
+<div class="tip">点右侧「<b>兑换</b>」复制指令，粘贴到游戏内「签到助手」发送即可<span id="curtip"></span></div>
+<div class="wrap">
+ <div class="side"><div id="cats"></div></div>
+ <div class="main">
+  <div class="bar"><input id="q" placeholder="搜索商品名 / 物品 ID（输入即搜）"><label class="tip" style="display:flex;gap:6px;align-items:center;white-space:nowrap"><input type="checkbox" id="onlyIcon" checked>仅显示有图标商品</label><span class="tip" id="sum"></span></div>
+  <table><thead><tr><th style="width:90px">ID</th><th style="width:76px">图标</th><th style="width:210px">名称</th><th style="min-width:200px">描述</th><th style="width:56px">品质</th><th class="r" style="width:80px">单价</th><th class="r" style="width:70px">每份</th><th style="width:140px">份数 / 兑换</th></tr></thead>
+  <tbody id="rows"></tbody></table>
+  <div class="pager">
+    <button id="bfirst" onclick="go(1)">首页</button>
+    <button id="bprev" onclick="go(P-1)">上一页</button>
+    <span class="tip" id="pinfo">-</span>
+    <button id="bnext" onclick="go(P+1)">下一页</button>
+    <button id="blast" onclick="go(PG)">末页</button>
+    <select id="size">
+      <option value="30">每页 30</option>
+      <option value="60" selected>每页 60</option>
+      <option value="120">每页 120</option>
+      <option value="200">每页 200</option>
+    </select>
+  </div>
+  <div id="load"></div>
+ </div>
+</div>
+<div id="toast"></div>
+<script>
+let CUR='全部',Q='',P=1,PG=1,SIZE=60,REQ=0,ONLY=1;
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(m){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m];});}
+async function boot(){
+ const r=await fetch('/api/shop');const m=await r.json();
+
+ const box=document.getElementById('cats');
+ const a=document.createElement('div');a.className='c on';a.textContent='全部（'+m.total_items+'）';
+ a.onclick=function(){pick('全部',a);};box.appendChild(a);
+ (m.categories||[]).forEach(function(c){
+  const d=document.createElement('div');d.className='c';d.textContent=c.category+'（'+c.count+'）';
+  d.onclick=function(){pick(c.category,d);};box.appendChild(d);
+ });
+ go(1);
+}
+function pick(n,el){
+ CUR=n;
+ document.querySelectorAll('#cats .c').forEach(function(x){x.classList.remove('on');});
+ el.classList.add('on');
+ go(1);
+}
+async function go(p){
+ if(p<1)p=1;
+ if(PG>0&&p>PG)p=PG;
+ const my=++REQ;
+ const url='/api/shop/items?page='+p+'&page_size='+SIZE+'&icon_only='+(ONLY?1:0)
+   +(CUR!=='全部'?'&category='+encodeURIComponent(CUR):'')
+   +(Q?'&q='+encodeURIComponent(Q):'');
+ document.getElementById('load').textContent='加载中…';
+ const t0=performance.now();
+ const r=await fetch(url);const j=await r.json();
+ if(my!==REQ)return;
+ P=j.page;PG=j.pages;
+ const tb=document.getElementById('rows');tb.innerHTML='';
+ const frag=document.createDocumentFragment();
+ (j.items||[]).forEach(function(it){
+  const tr=document.createElement('tr');
+  tr.innerHTML='<td>'+it.id+'</td><td><img class="ico" loading="lazy" src="/shop_image/'+encodeURIComponent(it.category||'_未分类')+'/'+it.id+'.webp" data-none="/shop_image/'+encodeURIComponent(it.category||'_未分类')+'/'+it.id+'.png" alt="'+(it.icon==null?'':it.icon)+'" onerror="var d=this.dataset;if(!d.f&amp;&amp;d.none){d.f=1;this.src=d.none}else{this.onerror=null;this.src=&quot;/shop_image/_none.png&quot;}"></td><td>'+esc(it.name)+'</td>'
+   +'<td class="d">'+esc(it.desc)+'</td><td class="tip">'+(it.quality==null?'':it.quality)+'</td><td class="p">'+it.price+'</td><td class="q">'+(it.qty||1)+' 个</td>'
+    +'<td class="act"><input class="qty" type="number" min="1" max="50" step="1" value="1" data-price="'+it.price+'" data-qty="'+(it.qty||1)+'" title="份数"><button class="buy" data-id="'+it.id+'" onclick="buy(this)">兑换</button></td>';
+  frag.appendChild(tr);
+ });
+ tb.appendChild(frag);
+ document.getElementById('sum').textContent='共 '+j.total+' 件';
+ document.getElementById('pinfo').textContent='第 '+P+' / '+PG+' 页（每页 '+SIZE+'）';
+ document.getElementById('bfirst').disabled=(P<=1);
+ document.getElementById('bprev').disabled=(P<=1);
+ document.getElementById('bnext').disabled=(P>=PG);
+ document.getElementById('blast').disabled=(P>=PG);
+ document.getElementById('load').textContent='加载完成 '+(performance.now()-t0).toFixed(0)+' ms';
+}
+document.getElementById('q').addEventListener('input',function(e){
+ const v=e.target.value.trim();
+ clearTimeout(window.__tm);
+ window.__tm=setTimeout(function(){Q=v;go(1);},250);
+});
+document.getElementById('size').addEventListener('change',function(e){
+ SIZE=parseInt(e.target.value,10)||60;go(1);
+});
+document.getElementById('onlyIcon').addEventListener('change',function(e){
+ ONLY=e.target.checked?1:0;go(1);
+});
+function toast(t){var d=document.getElementById('toast');d.textContent=t;d.classList.add('on');clearTimeout(window.__tt);window.__tt=setTimeout(function(){d.classList.remove('on');},2800);}
+function copyText(t){
+ if(navigator.clipboard&&navigator.clipboard.writeText){return navigator.clipboard.writeText(t).catch(function(){return _legacyCopy(t);});}
+ return _legacyCopy(t);
+}
+function _legacyCopy(t){
+ return new Promise(function(res){var a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.left='-9999px';document.body.appendChild(a);a.select();try{document.execCommand('copy');}catch(e){}a.remove();res();});
+}
+function buy(btn){
+ var td=btn.parentNode,inp=td.querySelector('.qty');
+ var id=btn.getAttribute('data-id');
+ var n=Math.max(1,Math.min(50,parseInt(inp&&inp.value||'1',10)||1));
+ if(inp)inp.value=n;
+ var per=parseInt(inp&&inp.getAttribute('data-qty')||'1',10)||1;
+ var price=parseInt(inp&&inp.getAttribute('data-price')||'0',10)||0;
+ var cmd='兑换 '+id+(n>1?' '+n:'');
+ var tot=per*n,cost=price*n;
+ copyText(cmd).then(function(){toast('已复制：'+cmd+'（'+n+' 份，共 '+tot+' 个，花费 '+cost+'）—— 粘贴到「签到助手」发送');});
+}
+boot();
+</script></body></html>"""
+
+
+@app.get("/shop", response_class=HTMLResponse)
+async def shop_page():
+    return HTMLResponse(SHOP_PAGE)
+
+
+
+# ---------------------------------------------------------------- 后台登录
+_ADMIN_COOKIE = "ofps_admin"
+_PUBLIC_PATHS = {"/login", "/logout", "/shop/list", "/api/shop", "/api/shop/items", "/favicon.ico"}
+_PUBLIC_PREFIXES = ("/shop_image/",)
+
+
+def _admin_password() -> str:
+    return str(getattr(Config, "ADMIN_PASSWORD", "") or "").strip()
+
+
+def _cookie_value() -> str:
+    return hashlib.sha256(("ofps-admin::" + _admin_password()).encode("utf-8")).hexdigest()
+
+
+def _admin_authed(request: Request) -> bool:
+    """空密码 = 不校验；否则接受 cookie 会话，或 ADMIN_TOKEN 的 header/query。"""
+    pw = _admin_password()
+    if not pw:
+        return True
+    tok = str(getattr(Config, "ADMIN_TOKEN", "") or "").strip()
+    if tok:
+        got = request.headers.get("x-admin-token") or request.query_params.get("token") or ""
+        if got and hmac.compare_digest(got, tok):
+            return True
+    c = request.cookies.get(_ADMIN_COOKIE) or ""
+    return bool(c) and hmac.compare_digest(c, _cookie_value())
+
+
+def _safe_next(nxt: str) -> str:
+    nxt = (nxt or "").strip()
+    if not nxt.startswith("/") or nxt.startswith("//") or nxt.startswith("/\\"):
+        return "/"
+    return nxt
+
+
+LOGIN_PAGE = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<title>开放空间 · 后台登录</title><style>
+*{box-sizing:border-box}
+body{background:#12141a;color:#e6e6e6;font:14px/1.6 system-ui;margin:0;height:100vh;display:flex;align-items:center;justify-content:center}
+.card{width:340px;background:#1b1e26;border:1px solid #2a2f3a;border-radius:12px;padding:26px 24px}
+h1{font-size:16px;margin:0 0 4px}
+.tip{color:#6b7280;font-size:12px;margin-bottom:18px}
+input{width:100%;background:#0f1116;color:#e6e6e6;border:1px solid #2a2f3a;border-radius:8px;padding:10px 12px;font-size:14px}
+button{width:100%;margin-top:14px;background:#2f6fed;color:#fff;border:0;border-radius:8px;padding:10px;font-size:14px;cursor:pointer}
+button:active{background:#255ecb}
+.err{background:#3a1d1d;color:#ff9b9b;border:1px solid #5c2b2b;border-radius:8px;padding:8px 10px;font-size:12px;margin-bottom:14px}
+</style></head><body>
+<div class="card">
+ <h1>开放空间 · 后台管理</h1>
+ <div class="tip">请输入后台密码</div>
+ __ERR__
+ <form method="post" action="/login">
+  <input type="password" name="password" placeholder="后台密码" autofocus autocomplete="current-password">
+  <input type="hidden" name="next" value="__NEXT__">
+  <button type="submit">进入后台</button>
+ </form>
+</div></body></html>"""
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def admin_login_page(request: Request):
+    nxt = _safe_next(request.query_params.get("next") or "/")
+    return HTMLResponse(LOGIN_PAGE.replace("__NEXT__", html.escape(nxt)).replace("__ERR__", ""))
+
+
+@app.post("/login")
+async def admin_login_submit(request: Request):
+    raw = (await request.body()).decode("utf-8", "replace")
+    data = parse_qs(raw)
+    pw = (data.get("password") or [""])[0]
+    nxt = _safe_next((data.get("next") or ["/"])[0])
+    if not _admin_password() or hmac.compare_digest(pw, _admin_password()):
+        resp = RedirectResponse(nxt, status_code=302)
+        resp.set_cookie(_ADMIN_COOKIE, _cookie_value(), max_age=7 * 24 * 3600,
+                        httponly=True, samesite="lax", path="/")
+        return resp
+    page = LOGIN_PAGE.replace("__NEXT__", html.escape(nxt)).replace(
+        "__ERR__", '<div class="err">密码不对，再试一次</div>')
+    return HTMLResponse(page, status_code=401)
+
+
+@app.get("/logout")
+async def admin_logout():
+    resp = RedirectResponse("/login", status_code=302)
+    resp.delete_cookie(_ADMIN_COOKIE, path="/")
+    return resp
+
+
+@app.middleware("http")
+async def _admin_guard(request: Request, call_next):
+    """除商品列表与其接口/图片外，一律要登录。"""
+    path = request.scope.get("path") or "/"
+    if path in _PUBLIC_PATHS or path.startswith(_PUBLIC_PREFIXES):
+        return await call_next(request)
+    if _admin_authed(request):
+        return await call_next(request)
+    if path.startswith("/api/"):
+        return JSONResponse({"ok": False, "error": "需要登录后台"}, status_code=401)
+    return RedirectResponse("/login?next=" + quote(path), status_code=302)

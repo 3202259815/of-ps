@@ -4,6 +4,7 @@ from server.scene_data import get_session as _gs
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
+import logging
 import time
 
 from proto.net_pb2 import (
@@ -18,6 +19,8 @@ from server.scene_data import up_chat_msg, in_scene
 import utils.db as db
 from utils import achieve_track, bot_checkin, cmd_exec
 from utils.res_loader import res
+
+logger = logging.getLogger(__name__)
 
 
 def append_chat_history(msg_type: int, msg: dict, pair_key: str = "", *, scene_id=0, channel_id=0):
@@ -38,8 +41,16 @@ class Handler(PacketHandler):
             req.type == ChatChannelType.ChatChannel_Private
             and req.player_id == bot_checkin.BOT_ID
         ):
-            bot_checkin.handle_checkin(session, req.text)
+            # 私聊里「自己发的那句」是客户端靠 SendChatMsgRsp 的 status+text 回显的，
+            # 不走 ChatMsgNotice（ChatMsgNotice 只发给对方）。这里若不填 status/text，
+            # 客户端会当成发送失败：既不出自己的气泡，还会重发导致机器人重复回复。
+            rsp.status = StatusCode.StatusCode_OK
+            rsp.text = req.text
             session.send(MsgId.SendChatMsgRsp, rsp, packet_id)
+            try:
+                bot_checkin.handle_checkin(session, req.text)
+            except Exception:
+                logger.exception("bot_checkin handle failed player=%s", session.player_id)
             return
         if req.text.startswith("/"):
             rsp.status, message = cmd_exec.chat_command(session, req.text)

@@ -1087,6 +1087,8 @@ def _admin_env():
     raw = (_o.environ.get("ADMIN_PORT") or "").strip()
     Config.ADMIN_PORT = int(raw) if raw.isdigit() else 8081
     Config.ADMIN_TOKEN = (_o.environ.get("ADMIN_TOKEN") or "").strip()
+    # 后台网页登录密码：环境变量优先；本地/未设置时默认 123456
+    Config.ADMIN_PASSWORD = (_o.environ.get("ADMIN_PASSWORD") or "").strip() or "123456"
 
 
 _admin_env()

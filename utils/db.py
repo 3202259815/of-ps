@@ -41,6 +41,12 @@ _LAST_TOTAL = -1  # sqlite total_changes of last successful commit
 conn = None
 db = None
 
+# 系统账号（签到助手等）预留的 player_id / users.id 区间：
+# 9,000,000 起不参与普通账号的 UID 分配；其中 9,000,001 是签到助手，
+# 不允许被账号密码登录占用（其余历史遗留 id 仍可正常登录）。
+SYSTEM_ID_MIN = 9000000
+SYSTEM_LOGIN_BLOCK_ID = 9000001
+
 
 class _PlayerLockState:
     __slots__ = ("readers", "writer", "depth", "waiting_writers")
@@ -610,7 +616,11 @@ def verify_sdk_user_info(user_id, login_token):
 
 
 def _sdk_login_targets(account, *, players_only=False):
-    """UID 优先，其次登录账号，最后唯一昵称；多条结果代表昵称有歧义。"""
+    """UID 优先，其次登录账号，最后唯一昵称；多条结果代表昵称有歧义。
+
+    系统账号区间（SYSTEM_ID_MIN 起）不参与匹配，避免有人用「签到助手」这类
+    昵称或 9000001 这类 UID 登录进机器人的账号。
+    """
     columns = "p.player_id,COALESCE(u.username,p.player_name),u.password,u.user_token"
     if account.isascii() and account.isdecimal():
         # 超出 SQLite 整数范围的输入仍可能是普通账号名。
@@ -618,20 +628,22 @@ def _sdk_login_targets(account, *, players_only=False):
         if len(digits) < 19 or (len(digits) == 19 and digits <= "9223372036854775807"):
             rows = db.execute(
                 f"SELECT {columns} FROM players p LEFT JOIN users u ON u.id=p.player_id "
-                "WHERE p.player_id=?", (int(digits),),
+                "WHERE p.player_id=? AND p.player_id<>?", (int(digits), SYSTEM_LOGIN_BLOCK_ID),
             ).fetchall()
             if rows:
                 return rows
     join = "JOIN players p ON p.player_id=u.id" if players_only else ""
     rows = db.execute(
-        f"SELECT u.id,u.username,u.password,u.user_token FROM users u {join} WHERE u.username=?",
-        (account,),
+        f"SELECT u.id,u.username,u.password,u.user_token FROM users u {join} "
+        "WHERE u.username=? AND u.id<>?",
+        (account, SYSTEM_LOGIN_BLOCK_ID),
     ).fetchall()
     if rows:
         return rows
     return db.execute(
         f"SELECT {columns} FROM players p LEFT JOIN users u ON u.id=p.player_id "
-        "WHERE p.player_name=? ORDER BY p.player_id LIMIT 2", (account,),
+        "WHERE p.player_name=? AND p.player_id<>? ORDER BY p.player_id LIMIT 2",
+        (account, SYSTEM_LOGIN_BLOCK_ID),
     ).fetchall()
 
 
@@ -682,10 +694,15 @@ def get_sdk_user_info(username, password, *, password_is_md5=False):
 
 
 def _next_sdk_user_id():
-    """网页及 SDK 注册共用 UID 空间，避开尚无账号的导入玩家。"""
+    """网页及 SDK 注册共用 UID 空间，避开尚无账号的导入玩家与系统账号。
+
+    系统账号（如签到助手 9000001）不参与分配，否则新玩家会拿到 9000002、9000003
+    这类看起来像"机器人"的 UID。
+    """
     return db.execute(
-        "SELECT MAX(1000000,COALESCE((SELECT MAX(id) FROM users),0),"
-        "COALESCE((SELECT MAX(player_id) FROM players),0))+1"
+        "SELECT MAX(1000000,COALESCE((SELECT MAX(id) FROM users WHERE id<?),0),"
+        "COALESCE((SELECT MAX(player_id) FROM players WHERE player_id<?),0))+1",
+        (SYSTEM_ID_MIN, SYSTEM_ID_MIN),
     ).fetchone()[0]
 
 

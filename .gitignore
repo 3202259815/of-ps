@@ -23,6 +23,9 @@ build
 /link_pool.json
 .idea
 # local runtime / secrets
+# .env 是每台机器的部署配置（端口/域名/后台密码），绝不能入库，
+# 否则服务器 git pull 会把线上配置覆盖回模板默认值。
+.env
 data/
 *.log
 tools/proxy/logs/

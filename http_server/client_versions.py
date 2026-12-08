@@ -4,7 +4,7 @@ from functools import lru_cache
 import json
 from pathlib import Path
 import re
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlparse
 
 from fastapi import HTTPException, Request
 from config import Config
@@ -42,6 +42,37 @@ async def request_params(request: Request, *, strip_values=True):
             if isinstance(value, (str, int))}
 
 
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "0.0.0.0", "::1")
+
+
+def _host_of(url):
+    try:
+        return (urlparse(url or "").hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _public_cdn(url):
+    """配置里写的是本机地址时替换成对外地址。
+
+    本地调试时 client_versions.json 里存的是 http://127.0.0.1:21000/Resources，
+    这个值一旦被带到公网服务器，客户端会去连它自己的 127.0.0.1，表现为
+    「配置信息获取失败」。所以下发前把回环地址换成 RES_URL / PUBLIC_IP。
+    """
+    host = _host_of(url)
+    if host and host not in _LOOPBACK_HOSTS:
+        return url
+
+    res_url = (getattr(Config, "RES_URL", "") or "").strip()
+    if res_url and _host_of(res_url) not in _LOOPBACK_HOSTS:
+        return res_url.rstrip("/")
+
+    public_ip = (getattr(Config, "GAME_SERVER_GADGET_IP", "") or "").strip()
+    if public_ip and public_ip not in _LOOPBACK_HOSTS + ("::", "*"):
+        return "http://%s:%s/Resources" % (public_ip, getattr(Config, "HTTP_PORT", 25565))
+    return url
+
+
 def resource_info(params=None):
     params = params or {}
     data = _load(str(Config.CLIENT_VERSIONS_PATH))
@@ -66,6 +97,6 @@ def resource_info(params=None):
         raise HTTPException(status_code=400, detail="Invalid client resource version")
     return {
         "currentVersion": selected,
-        "hotOssUrl": profile.get("hotOssUrl", Config.RES_URL),
+        "hotOssUrl": _public_cdn(profile.get("hotOssUrl") or Config.RES_URL),
         "server": profile.get("server", "cn_prod_main"),
     }

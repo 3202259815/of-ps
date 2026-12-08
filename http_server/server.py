@@ -125,7 +125,11 @@ async def get_image(version: str, filename: str, request: Request):
 async def route_region_info(request: Request):
     result = DispatchHandler.region_info(await request_params(request), request.headers.get("host"))
     # 官服下发完整URL，客户端直接在其后拼接/thumb/{code}或/{code}。
-    result["photo_share_cdn_url"] = str(request.base_url).rstrip("/") + "/photos"
+    public_ip = (getattr(Config, "GAME_SERVER_GADGET_IP", "") or "").strip()
+    if public_ip and public_ip not in ("0.0.0.0", "::", "*", "127.0.0.1", "localhost"):
+        result["photo_share_cdn_url"] = "http://%s:%s/photos" % (public_ip, Config.HTTP_PORT)
+    else:
+        result["photo_share_cdn_url"] = str(request.base_url).rstrip("/") + "/photos"
     return JSONResponse(result)
 
 

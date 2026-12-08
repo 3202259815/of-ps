@@ -115,7 +115,28 @@ class Handler(PacketHandler):
                                     mail.mail_id,
                                 )
                                 continue
-                            if item_mgr._is_instance(detail):
+                            if item_mgr._is_character_item(item_id):
+                                # 角色必须走 grant_character 才能进角色列表；
+                                # 直接落 items 表会变成一个打不开的空壳。
+                                gained_detail = ItemDetail()
+                                gained_detail.pack_type = (
+                                    ItemDetail.PackType.PackType_Inventory
+                                )
+                                try:
+                                    item_mgr.grant_character(
+                                        session.player_id,
+                                        item_id,
+                                        gained_detail,
+                                        pack_notice=rsp1,
+                                        repeat_num=max(1, want),
+                                    )
+                                except Exception:
+                                    logger.exception(
+                                        "发放角色失败 mail=%s char=%s",
+                                        mail.mail_id, item_id,
+                                    )
+                                    continue
+                            elif item_mgr._is_instance(detail):
                                 # 返还掉落的邮件已包含实例与随机属性，必须原样入库。
                                 gained_detail = ItemDetail()
                                 gained_detail.CopyFrom(detail)

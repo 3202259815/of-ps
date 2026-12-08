@@ -33,6 +33,8 @@ DEFAULTS = {
     # 商店：下架的分类名 / 下架的物品 id（值为 1 表示下架）
     "shop_cats_off": {},
     "shop_items_off": {},
+    "shop_give": {},
+    "shop_give_off": {},
     # 签到助手：每日签到发放的祈愿石数量（默认 100）
     "bot_checkin_num": 100,
 }
@@ -255,3 +257,46 @@ def bot_checkin_num() -> int:
     except Exception:            # noqa: BLE001
         n = 100
     return n if n >= 1 else 100
+
+
+def shop_give_items():
+    """{物品ID(int): 1} —— 这些商品结算时不发邮件附件，直接用 give 发放。"""
+    out = {}
+    for k, v in _int_map("shop_give", 0).items():
+        try:
+            out[int(k)] = v
+        except Exception:            # noqa: BLE001
+            continue
+    return out
+
+
+def shop_give_off():
+    """{物品ID(int): 1} —— 后台显式关掉「直发」的商品（角色默认直发，可被这里改成邮件）。"""
+    out = {}
+    for k, v in _int_map("shop_give_off", 0).items():
+        try:
+            out[int(k)] = v
+        except Exception:            # noqa: BLE001
+            continue
+    return out
+
+
+def give_item(item_id):
+    """该商品是否走「直接发放」通道（仅看显式开启的列表）。"""
+    try:
+        return int(item_id) in shop_give_items()
+    except Exception:
+        return False
+
+
+def give_flag(item_id):
+    """三态：1=直发，0=邮件，None=没设置（由调用方按默认值决定）。"""
+    try:
+        iid = int(item_id)
+    except Exception:                # noqa: BLE001
+        return None
+    if iid in shop_give_items():
+        return 1
+    if iid in shop_give_off():
+        return 0
+    return None

@@ -323,6 +323,7 @@ import time as _time
 
 from proto.net_pb2 import MailBriefData, MailContentType
 from utils import runtime_settings as rsettings
+from utils import item_mgr as _item_mgr
 
 
 def _parse_items(text):
@@ -1357,6 +1358,8 @@ async def api_shop_get(all: int = 0):
         "cats_off": {str(k): 1 for k in cats_off},
         "items_off": {str(k): 1 for k in items_off},
         "item_prices": {str(k): v for k, v in runtime_settings.shop_item_prices().items()},
+        "item_give": {str(k): 1 for k in runtime_settings.shop_give_items()},
+        "item_give_off": {str(k): 1 for k in runtime_settings.shop_give_off()},
         "item_qty": {str(k): v for k, v in runtime_settings.shop_item_qty().items()},
         "categories": rows,
     })
@@ -1401,6 +1404,18 @@ async def api_shop_prices(request: Request):
             name = str(k).strip()
             if name:
                 cats_off[name] = 1
+        give = {}
+        for k in (body.get("give") or []):
+            try:
+                give[str(int(k))] = 1
+            except Exception:            # noqa: BLE001
+                continue
+        give_off = {}
+        for k in (body.get("give_off") or []):
+            try:
+                give_off[str(int(k))] = 1
+            except Exception:            # noqa: BLE001
+                continue
         items_off = {}
         for k in (body.get("items_off") or []):
             kk = str(k).strip()
@@ -1410,7 +1425,8 @@ async def api_shop_prices(request: Request):
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     runtime_settings.save(shop_prices=prices, shop_qty=qty,
                           shop_item_prices=item_prices, shop_item_qty=item_qty,
-                          shop_cats_off=cats_off, shop_items_off=items_off)
+                          shop_cats_off=cats_off, shop_items_off=items_off,
+                          shop_give=give, shop_give_off=give_off)
     try:
         from utils import bot_shop
         bot_shop.reload()
@@ -1488,6 +1504,7 @@ footer .sp{flex:1}
 .sw .tr:before{content:"";position:absolute;width:15px;height:15px;left:3px;top:3px;background:#fff;border-radius:50%;transition:.15s}
 .sw input:checked + .tr{background:var(--ok)}
 .sw input:checked + .tr:before{transform:translateX(17px)}
+.sw input:disabled + .tr{opacity:.45;cursor:not-allowed}
 </style></head><body>
 <header>
   <h1>商店定价</h1>
@@ -1554,14 +1571,14 @@ function toast(t){var d=document.getElementById("toast");d.textContent=t;d.class
 
 var CUR={default_price:100,default_qty:1,currency:{id:125,name:"祈愿石"}};
 var CATS=[],SEL=null;
-var P={},Q={},IP={},IQ={};        // 编辑态：分类价 / 分类份数 / 单品价 / 单品份数
+var P={},Q={},IP={},IQ={},GIVE={},GOFF={};        // 编辑态：分类价 / 分类份数 / 单品价 / 单品份数
 var COFF={},IOFF={};              // 编辑态：下架分类 / 下架单品
-var BASE={P:{},Q:{},IP:{},IQ:{},COFF:{},IOFF:{}};
+var BASE={P:{},Q:{},IP:{},IQ:{},COFF:{},IOFF:{},GIVE:{},GOFF:{}};
 var PAGE=1,PSIZE=50,PAGES=1,TOTAL=0,KW="",ONLYSET=false;
 
 function clone(o){return JSON.parse(JSON.stringify(o||{}));}
 function keyCount(){
-  var sets={P:P,Q:Q,IP:IP,IQ:IQ,COFF:COFF,IOFF:IOFF},b={P:BASE.P,Q:BASE.Q,IP:BASE.IP,IQ:BASE.IQ,COFF:BASE.COFF,IOFF:BASE.IOFF};
+  var sets={P:P,Q:Q,IP:IP,IQ:IQ,COFF:COFF,IOFF:IOFF,GIVE:GIVE,GOFF:GOFF},b={P:BASE.P,Q:BASE.Q,IP:BASE.IP,IQ:BASE.IQ,COFF:BASE.COFF,IOFF:BASE.IOFF,GIVE:BASE.GIVE,GOFF:BASE.GOFF};
   var n=0,k,j,keys;
   for(k in sets){keys={};for(j in sets[k])keys[j]=1;for(j in b[k])keys[j]=1;
     for(j in keys)if(String(sets[k][j])!==String(b[k][j]))n++;}
@@ -1639,7 +1656,7 @@ function loadItems(){
     var html="<table><thead><tr><th style=\\"width:76px\\">ID</th><th style=\\"width:56px\\">图标</th><th>名称</th>"
       +"<th class=\\"r\\" style=\\"width:110px\\">生效单价</th><th class=\\"r\\" style=\\"width:88px\\">生效每份</th>"
       +"<th class=\\"r\\" style=\\"width:126px\\">单独单价</th><th class=\\"r\\" style=\\"width:126px\\">单独每份</th>"
-      +"<th class=\\"c\\" style=\\"width:70px\\">上架</th><th style=\\"width:66px\\"></th></tr></thead><tbody>";
+      +"<th class=\\"c\\" style=\\"width:70px\\">直发</th><th>上架</th><th style=\\"width:66px\\"></th></tr></thead><tbody>";
     for(var i=0;i<rows.length;i++){
       var it=rows[i],off=!!IOFF[it.id];
       html+="<tr class=\\"it"+(off?" row-off":"")+"\\"><td>"+it.id+"</td>"
@@ -1648,6 +1665,7 @@ function loadItems(){
         +"<td class=\\"r\\">"+effPrice(SEL,it.id)+"</td><td class=\\"r\\">"+effQty(SEL,it.id)+"</td>"
         +"<td class=\\"r\\"><input type=\\"number\\" min=\\"0\\" data-id=\\""+it.id+"\\" data-k=\\"p\\" value=\\""+(IP[it.id]==null?"":IP[it.id])+"\\" placeholder=\\"—\\"></td>"
         +"<td class=\\"r\\"><input type=\\"number\\" min=\\"1\\" data-id=\\""+it.id+"\\" data-k=\\"q\\" value=\\""+(IQ[it.id]==null?"":IQ[it.id])+"\\" placeholder=\\"—\\"></td>"
+        +'<td class="c"><label class="sw" title="开启后用 give 直接发放；关掉则发到邮箱"><input type="checkbox" data-give="'+it.id+'"'+(it.give?" checked":"")+'><span class="tr"></span></label></td>'
         +"<td class=\\"c\\"><label class=\\"sw\\"><input type=\\"checkbox\\" data-on=\\""+it.id+"\\""+(off?"":" checked")+"><span class=\\"tr\\"></span></label></td>"
         +"<td class=\\"r\\"><button class=\\"ghost\\" data-clear=\\""+it.id+"\\" style=\\"padding:5px 8px;white-space:nowrap\\">清空</button></td></tr>";
     }
@@ -1657,7 +1675,7 @@ function loadItems(){
     document.getElementById("pinfo").textContent="第 "+PAGE+" / "+PAGES+" 页 · 共 "+TOTAL+" 件"+(ONLYSET?"（已按单独设置过滤）":"");
     document.getElementById("bprev").disabled=PAGE<=1;
     document.getElementById("bnext").disabled=PAGE>=PAGES;
-    document.getElementById("sum").innerHTML="共 <b>"+TOTAL+"</b> 件 · 单独设价 <b>"+Object.keys(IP).length+"</b> · 单独设量 <b>"+Object.keys(IQ).length+"</b> · 已下架 <b>"+Object.keys(IOFF).length+"</b> 件";
+    document.getElementById("sum").innerHTML="共 <b>"+TOTAL+"</b> 件 · 单独设价 <b>"+Object.keys(IP).length+"</b> · 单独设量 <b>"+Object.keys(IQ).length+"</b> · 已下架 <b>"+Object.keys(IOFF).length+"</b> 件 · 直发 <b>"+Object.keys(GIVE).length+"</b> 件";
   });
 }
 
@@ -1677,6 +1695,14 @@ function bindItemInputs(){
       var id=parseInt(this.getAttribute("data-on"),10);
       if(this.checked)delete IOFF[id]; else IOFF[id]=1;
       refreshDirty();loadItems();
+    };
+  }
+  var gv=document.querySelectorAll("#items input[data-give]");
+  for(var g=0;g<gv.length;g++){
+    gv[g].onchange=function(){
+      var id=parseInt(this.getAttribute("data-give"),10);
+      if(this.checked){GIVE[id]=1;delete GOFF[id];} else {delete GIVE[id];GOFF[id]=1;}
+      refreshDirty();
     };
   }
   var cs=document.querySelectorAll("#items [data-clear]");
@@ -1745,21 +1771,21 @@ document.getElementById("ballon").onclick=function(){
 document.getElementById("save").onclick=function(){
   var btn=this;btn.disabled=true;
   var payload={prices:P,qty:Q,item_prices:IP,item_qty:IQ,
-               cats_off:Object.keys(COFF),items_off:Object.keys(IOFF)};
+               cats_off:Object.keys(COFF),items_off:Object.keys(IOFF),give:Object.keys(GIVE),give_off:Object.keys(GOFF)};
   fetch("/api/shop/prices"+(TK?("?"+TK):""),{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify(payload)})
   .then(function(r){return r.json().then(function(j){return {s:r.status,j:j};});})
   .then(function(o){
     btn.disabled=false;
     if(o.s!==200||o.j.ok===false){toast("保存失败："+(o.j.error||o.s));return;}
-    BASE={P:clone(P),Q:clone(Q),IP:clone(IP),IQ:clone(IQ),COFF:clone(COFF),IOFF:clone(IOFF)};
+    BASE={P:clone(P),Q:clone(Q),IP:clone(IP),IQ:clone(IQ),COFF:clone(COFF),IOFF:clone(IOFF),GIVE:clone(GIVE)};
     refreshDirty();toast("已保存");loadItems();
   }).catch(function(e){btn.disabled=false;toast("保存失败："+e);});
 };
 
 document.getElementById("reset").onclick=function(){
   P=clone(BASE.P);Q=clone(BASE.Q);IP=clone(BASE.IP);IQ=clone(BASE.IQ);
-  COFF=clone(BASE.COFF);IOFF=clone(BASE.IOFF);
+  COFF=clone(BASE.COFF);IOFF=clone(BASE.IOFF);GIVE=clone(BASE.GIVE);GOFF=clone(BASE.GOFF);
   refreshDirty();renderCats();
   if(SEL)pick(SEL);else document.getElementById("cats").innerHTML="";
   toast("已放弃未保存的改动");
@@ -1772,9 +1798,9 @@ function boot(){
     CATS=(j.categories||[]).map(function(c){return {category:c.category,count:c.count,price:c.price,qty:c.qty,off:c.off};});
     P=clone(j.shop_prices||{});Q=clone(j.shop_qty||{});
     IP=clone(j.item_prices||{});IQ=clone(j.item_qty||{});
-    COFF=clone(j.cats_off||{});IOFF=clone(j.items_off||{});
+    COFF=clone(j.cats_off||{});IOFF=clone(j.items_off||{});GIVE=clone(j.item_give||{});GOFF=clone(j.item_give_off||{});
     BASE={P:clone(j.shop_prices||{}),Q:clone(j.shop_qty||{}),IP:clone(j.item_prices||{}),
-          IQ:clone(j.item_qty||{}),COFF:clone(j.cats_off||{}),IOFF:clone(j.items_off||{})};
+          IQ:clone(j.item_qty||{}),COFF:clone(j.cats_off||{}),IOFF:clone(j.items_off||{}),GIVE:clone(j.item_give||{}),GOFF:clone(j.item_give_off||{})};
     document.getElementById("meta").textContent="分类 "+CATS.length+" 个 · 已下架 "+Object.keys(COFF).length+" 个";
     document.getElementById("cur").textContent="货币："+CUR.currency.name+"（ID "+CUR.currency.id+"）· 默认 "+CUR.default_price+" / 份";
     renderCats();refreshDirty();
@@ -1862,6 +1888,8 @@ async def api_shop_items(category: str = "", q: str = "", page: int = 1, page_si
 
     ip = runtime_settings.shop_item_prices()
     iq = runtime_settings.shop_item_qty()
+    give_items = runtime_settings.shop_give_items()
+    give_off = runtime_settings.shop_give_off()
     items = []
     for r in rows[start:start + size]:
         row = dict(r)
@@ -1875,9 +1903,16 @@ async def api_shop_items(category: str = "", q: str = "", page: int = 1, page_si
         row["own_qty"] = iq.get(iid)
         row["off"] = 1 if (r["category"] in cats_off or iid in items_off) else 0
         try:
-            row["once"] = 1 if int(r.get("tag") or 0) == 7 else 0   # 角色卡：唯一，只能兑换一次
+            is_char = 1 if _item_mgr._is_character_item(iid) else 0
         except Exception:            # noqa: BLE001
-            row["once"] = 0
+            is_char = 0
+        row["once"] = is_char        # 真角色：唯一，只能兑换一次
+        if iid in give_items:
+            row["give"] = 1
+        elif iid in give_off:
+            row["give"] = 0          # 后台把角色改成邮件发货
+        else:
+            row["give"] = is_char    # 角色默认直发，其它默认邮件
         items.append(row)
 
     return JSONResponse({

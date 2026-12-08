@@ -214,8 +214,8 @@ def _count_arg(s):
         return None, unit
 
 
-def _notify_mail(session, name, price):
-    """角色是直接发放的（走不了附件），但照旧发一封「已到账」通知邮件，无附件。"""
+def _notify_mail(session, title, content):
+    """直接发放的商品不走附件，但照旧发一封「已到账」通知邮件（无附件）。"""
     def _write(player_id):
         row = db.db.execute(
             "SELECT MAX(mail_id) FROM mail WHERE player_id=?", (player_id,)
@@ -228,12 +228,8 @@ def _notify_mail(session, name, price):
             overdue_day=0,
             content_type=MailContentType.MailContentType_TEXT,
             sender="签到助手",
-            title="商店兑换成功",
-            content=(
-                "你在商店兑换了角色「%s」，花费 %d %s。\n"
-                "角色已直接发放到你的角色列表，不需要在本邮件里领取。"
-                % (name, price, _cur())
-            ),
+            title=title,
+            content=content,
         )
         db.set_mail(player_id, mid, mail.SerializeToString())
         return mail
@@ -306,7 +302,13 @@ def _buy_character(session, cat, item_id, name):
         return "兑换失败：发放角色出错了，%s 已退回。" % _cur()
     left = _balance(session.player_id)
     try:
-        _notify_mail(session, name, price)
+        _notify_mail(
+            session,
+            "商店兑换成功",
+            "你在商店兑换了角色「%s」，花费 %d %s。\n"
+            "角色已直接发放到你的角色列表，不需要在本邮件里领取。"
+            % (name, price, _cur()),
+        )
     except Exception:
         logger.exception(
             "bot_shop: 角色兑换通知邮件失败 player=%s item=%s", session.player_id, item_id
@@ -319,6 +321,73 @@ def _buy_character(session, cat, item_id, name):
     )
     return "兑换成功！\n角色「%s」已直接发放到角色列表（不用去邮箱领取）。\n花费 %d %s，余额 %d %s。" % (
         name, price, _cur(), left, _cur(),
+    )
+
+
+def _deliver_direct(session, cat, item_id, name, num, per, price, total_items, cost):
+    """后台给这个商品开了「直发」：扣费后用 give 直接进背包，另发一封邮件通知。"""
+    cur_id = _currency_id()
+    bal = _balance(session.player_id)
+    if bal < cost:
+        return "「%s」单价 %d %s（每份 %d 个），%d 份需要 %d，你只有 %d，还差 %d。" % (
+            name, price, _cur(), per, num, cost, bal, cost - bal,
+        )
+    pack = PackNotice(status=StatusCode.StatusCode_OK)
+    try:
+        ok = item_mgr.consume_items(
+            session.player_id, [(cur_id, cost)], pack_notice=pack, session=session
+        )
+    except Exception:
+        logger.exception("bot_shop: 直发扣费异常 player=%s item=%s", session.player_id, item_id)
+        return "兑换失败：扣费出错了，请稍后再试。"
+    if not ok:
+        return "兑换失败：%s不足（需要 %d，你只有 %d）。" % (
+            _cur(), cost, _balance(session.player_id),
+        )
+    try:
+        session.send(MsgId.PackNotice, pack, 0)
+    except Exception:
+        logger.exception("bot_shop: 直发扣费包发送失败 player=%s", session.player_id)
+
+    grant_pack = PackNotice(status=StatusCode.StatusCode_OK)
+    try:
+        item_mgr.grant_items(
+            session.player_id, [(item_id, total_items)],
+            pack_notice=grant_pack, session=session,
+        )
+        session.send(MsgId.PackNotice, grant_pack, 0)
+    except Exception:
+        logger.exception("bot_shop: 直发失败 player=%s item=%s", session.player_id, item_id)
+        try:
+            back = PackNotice(status=StatusCode.StatusCode_OK)
+            item_mgr.grant_items(
+                session.player_id, [(cur_id, cost)], pack_notice=back, session=session
+            )
+            session.send(MsgId.PackNotice, back, 0)
+        except Exception:
+            logger.exception("bot_shop: 直发退款失败 player=%s item=%s", session.player_id, item_id)
+        return "兑换失败：发放出错了，%s 已退回。" % _cur()
+
+    left = _balance(session.player_id)
+    try:
+        _notify_mail(
+            session,
+            "商店兑换成功",
+            "你在商店兑换了「%s」×%d（%d 份，每份 %d 个），花费 %d %s。\n"
+            "商品已直接发放到你的背包，不需要在本邮件里领取。"
+            % (name, total_items, num, per, cost, _cur()),
+        )
+    except Exception:
+        logger.exception("bot_shop: 直发通知邮件失败 player=%s item=%s", session.player_id, item_id)
+
+    _plog("player=%s GIVE item=%s packs=%s per=%s total=%s cat=%s cost=%s left=%s" % (
+        session.player_id, item_id, num, per, total_items, cat, cost, left))
+    logger.info(
+        "bot_shop: player=%s 直发 %s x%s（%s 份 x%s）花费 %s %s，余额 %s",
+        session.player_id, item_id, total_items, name, num, per, cost, _cur(), left,
+    )
+    return "兑换成功！\n%s ×%d（%d 份，每份 %d 个）\n花费 %d %s，余额 %d %s。\n商品已直接发放到背包，并已发邮件通知。" % (
+        name, total_items, num, per, cost, _cur(), left, _cur(),
     )
 
 
@@ -337,18 +406,37 @@ def _buy(session, arg, num_arg):
     if not _rs.cat_on(cat) or not _rs.item_on(cat, item_id):
         return "「%s」已下架，暂时无法兑换。" % ((it.get("name") or "").strip() or item_id)
     name = (it.get("name") or "").strip() or str(item_id)
-    # 角色类商品单独走一条路：唯一、不可叠加、直接入角色列表而不是发邮件
-    if item_mgr._is_character_item(item_id):
-        return _buy_character(session, cat, item_id, name)
+    # 角色类商品：默认直发（唯一、不可叠加）；后台把「直发」关掉时改走邮件，
+    # 领取时 handlers/OperateMails.py 会识别角色并调用 grant_character。
+    try:
+        is_char = bool(item_mgr._is_character_item(item_id))
+    except Exception:                # noqa: BLE001
+        logger.exception("bot_shop: 角色判定失败 item=%s", item_id)
+        is_char = False
+    if is_char and _owns_character(session.player_id, item_id):
+        return "你已经拥有角色「%s」了，同一角色只能兑换一次。" % name
+    if is_char:
+        from utils import runtime_settings as _rs_char
+        flag = _rs_char.give_flag(item_id)
+        if flag is None or flag:
+            return _buy_character(session, cat, item_id, name)
     from utils import runtime_settings
     price = int(runtime_settings.shop_price_for(cat, item_id))
     per = max(1, int(runtime_settings.shop_qty_for(cat, item_id)))
+    if is_char:
+        per = 1                     # 角色唯一，一份就是 1 个
     # 传「个/件」时按件数折算份数（向上取整），保证至少拿到要求数量
     num = raw if unit == "pack" else max(1, (int(raw) + per - 1) // per)
+    if is_char:
+        num = 1                     # 角色只能换一个
     if num > MAX_BUY:
         return "一次最多兑换 %d 件" % MAX_BUY
     total_items = per * num
     cost = price * num
+    if runtime_settings.give_flag(item_id) == 1:
+        return _deliver_direct(
+            session, cat, item_id, name, num, per, price, total_items, cost
+        )
     cur_id = _currency_id()
     bal = _balance(session.player_id)
     if bal < cost:

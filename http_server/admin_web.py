@@ -37,6 +37,49 @@ except Exception:      # noqa: BLE001
 _ITEMS = None          # [{id, tag, quality, name, desc}]
 _ITEMS_LOCK = threading.Lock()
 
+_ICON_MAP = None       # {物品ID: 分类目录名}
+_ICON_LOCK = threading.Lock()
+
+
+def _icon_map():
+    """扫描 shop_image 目录，建立 物品ID -> 分类目录 的索引（进程内缓存）。"""
+    global _ICON_MAP
+    with _ICON_LOCK:
+        if _ICON_MAP is not None:
+            return _ICON_MAP
+        mapping = {}
+        try:
+            for cat in os.listdir(_SHOP_IMG_DIR):
+                folder = os.path.join(_SHOP_IMG_DIR, cat)
+                if not os.path.isdir(folder):
+                    continue
+                for name in os.listdir(folder):
+                    stem, ext = os.path.splitext(name)
+                    if ext.lower() in (".webp", ".png") and stem.isdigit():
+                        mapping.setdefault(int(stem), cat)
+        except FileNotFoundError:
+            mapping = {}
+        except OSError:
+            logger.exception("admin: 扫描商品图标目录失败（%s）", _SHOP_IMG_DIR)
+        _ICON_MAP = mapping
+        logger.info("admin: 图标索引 %d 项", len(mapping))
+        return _ICON_MAP
+
+
+def _icon_url(item_id):
+    """返回物品图标的 HTTP 地址；没有图标时返回 None。"""
+    try:
+        iid = int(item_id)
+    except (TypeError, ValueError):
+        return None
+    cat = _icon_map().get(iid)
+    if not cat:
+        return None
+    for ext in (".webp", ".png"):
+        if os.path.isfile(os.path.join(_SHOP_IMG_DIR, cat, "%d%s" % (iid, ext))):
+            return "/shop_image/%s/%d%s" % (quote(cat), iid, ext)
+    return None
+
 
 def _token_ok(request: Request) -> bool:
     need = (getattr(Config, "ADMIN_TOKEN", "") or "").strip()
@@ -153,12 +196,24 @@ async def api_players(request: Request):
 
 
 @app.get("/api/items")
-async def api_items(request: Request, q: str = "", page: int = 1, page_size: int = 60):
+async def api_items(request: Request, q: str = "", page: int = 1, page_size: int = 60,
+                    ids: str = ""):
     if not _token_ok(request):
         return JSONResponse({"ok": False, "error": "token 无效"}, status_code=403)
     items = _load_items()
     q = (q or "").strip()
-    if q:
+    want = None
+    if (ids or "").strip():
+        want = set()
+        for part in ids.split(","):
+            part = part.strip()
+            if part.isdigit():
+                want.add(int(part))
+        if not want:
+            want = None
+    if want is not None:
+        hits = [it for it in items if it["id"] in want]
+    elif q:
         low = q.lower()
         hits = [
             it for it in items
@@ -173,9 +228,53 @@ async def api_items(request: Request, q: str = "", page: int = 1, page_size: int
     pages = max(1, (total + size - 1) // size)
     page = max(1, min(int(page or 1), pages))
     start = (page - 1) * size
+    rows = []
+    for it in hits[start:start + size]:
+        row = dict(it)
+        row["icon_url"] = _icon_url(it.get("id"))
+        rows.append(row)
     return {
         "ok": True, "total": total, "page": page, "pages": pages, "page_size": size,
-        "items": hits[start:start + size],
+        "items": rows,
+    }
+
+
+@app.get("/api/items/cats")
+async def api_item_cats(request: Request):
+    if not _token_ok(request):
+        return JSONResponse({"ok": False, "error": "token 无效"}, status_code=403)
+    cats = _load_shop_all()
+    out = [{"category": n, "count": c["count"], "blocked": bool(c["blocked"])}
+           for n, c in cats.items() if c["count"]]
+    out.sort(key=lambda r: (r["blocked"], -r["count"], r["category"]))
+    return {"ok": True, "total_items": sum(c["count"] for c in cats.values()), "categories": out}
+
+
+@app.get("/api/items/browse")
+async def api_items_browse(request: Request, category: str = "", q: str = "",
+                           page: int = 1, page_size: int = 60):
+    if not _token_ok(request):
+        return JSONResponse({"ok": False, "error": "token 无效"}, status_code=403)
+    rows = _shop_flat_all()
+    cat = (category or "").strip()
+    q = (q or "").strip()
+    if cat:
+        rows = [r for r in rows if r["category"] == cat]
+    if q:
+        low = q.lower()
+        rows = [r for r in rows
+                if str(r["id"]) == q
+                or str(r["id"]).startswith(q)
+                or low in (r["name"] or "").lower()]
+    total = len(rows)
+    size = max(1, min(int(page_size or 60), 200))
+    pages = max(1, (total + size - 1) // size)
+    page = max(1, min(int(page or 1), pages))
+    start = (page - 1) * size
+    return {
+        "ok": True, "total": total, "page": page, "pages": pages, "page_size": size,
+        "category": cat or "全部分类",
+        "items": rows[start:start + size],
     }
 
 
@@ -565,6 +664,24 @@ th { color:#8a93a6; font-weight:500; }
 .page { display:none; }
 .page.on { display:block; }
 .narrow { width:150px; }
+.catbox { max-height:50vh; overflow:auto; border:1px solid #232a36; border-radius:8px; padding:6px; background:#12171f; }
+.cat { display:flex; justify-content:space-between; gap:8px; padding:5px 8px; border-radius:6px; cursor:pointer; font-size:13px; }
+.cat:hover { background:#1b2130; }
+.cat.on { background:#233150; }
+.cat .n { color:#8a93a6; font-size:12px; }
+.cat.bad { color:#c9a1a1; }
+.pick { border:1px solid #232a36; border-radius:8px; background:#12171f; padding:10px; }
+.chips { display:flex; flex-wrap:wrap; gap:6px; min-height:30px; margin-bottom:8px; }
+.chip { display:flex; align-items:center; gap:6px; background:#1b2130; border:1px solid #2b3444; border-radius:6px; padding:3px 6px; font-size:12px; }
+.chip img { width:22px; height:22px; object-fit:contain; border-radius:4px; background:#0f1218; }
+.chip b { color:#8fb8ff; font-weight:600; }
+.chip button { padding:0 4px; background:transparent; border:none; color:#ff8d96; font-size:13px; line-height:1; }
+.plist { display:grid; grid-template-columns:repeat(auto-fill,minmax(190px,1fr)); gap:6px; max-height:200px; overflow:auto; margin-top:8px; }
+.pitem { display:flex; align-items:center; gap:8px; background:#1b2130; border:1px solid #2b3444; border-radius:6px; padding:5px 6px; cursor:pointer; }
+.pitem:hover { border-color:#2f6fed; }
+.pitem img { width:30px; height:30px; object-fit:contain; border-radius:5px; background:#0f1218; flex:0 0 auto; }
+.pitem .n { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pitem .i { color:#8a93a6; font-size:11px; }
 </style></head><body>
 <header>
   <h1>开放空间 · 后台管理</h1>
@@ -602,13 +719,19 @@ th { color:#8a93a6; font-weight:500; }
         </div>
       </div>
       <div class="card">
-        <h3>物品搜索</h3>
-        <div class="row">
-          <input id="iq" placeholder="物品 ID 或名称，如 713285 / 舞蹈" style="flex:1">
-          <button onclick="searchItems()">搜索</button>
-        </div>
-        <div style="max-height:52vh; overflow:auto">
-          <table id="items"><thead><tr><th>ID</th><th>名称</th><th>tag</th><th>品质</th></tr></thead><tbody></tbody></table>
+        <h3>物品搜索 <span class="tip">左侧选分类，点行填入上方「按 ID 发放」</span></h3>
+        <div style="display:grid;grid-template-columns:208px 1fr;gap:12px;align-items:start">
+          <div class="catbox" id="icats"></div>
+          <div>
+            <div class="row">
+              <input id="iq" placeholder="物品 ID 或名称，如 713285 / 舞蹈" style="flex:1">
+              <button onclick="browseItems(1)">搜索</button>
+            </div>
+            <div style="max-height:50vh; overflow:auto">
+              <table id="items"><thead><tr><th>ID</th><th>图标</th><th>名称</th><th>tag</th><th>品质</th></tr></thead><tbody></tbody></table>
+            </div>
+            <div id="ipager" style="margin-top:8px;display:flex;gap:8px;align-items:center"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -629,8 +752,20 @@ th { color:#8a93a6; font-weight:500; }
           <input id="wmTitle" placeholder="标题" style="flex:1">
         </div>
         <textarea id="wmContent" rows="3" placeholder="正文（支持 Unity 富文本标签）" style="width:100%"></textarea>
-        <div class="row" style="margin-top:8px">
-          <textarea id="wmItems" rows="3" placeholder="附件：每行一个「物品ID 数量」" style="width:100%"></textarea>
+        <div class="row" style="margin-top:8px;margin-bottom:0">
+          <span class="tip">附件（点下方图标选择，可设数量）</span>
+        </div>
+        <div class="pick" id="pick-wm">
+          <div class="chips" id="wmChips"></div>
+          <div class="row" style="margin-bottom:0">
+            <select id="wmCat" onchange="pickSearch('wm')" style="width:132px"></select>
+            <input id="wmQ" placeholder="搜索物品 ID 或名称，如 125 / 祈愿石" style="flex:1" oninput="pickSearch('wm')">
+            <input id="wmNum" type="number" min="1" value="1" style="width:84px" title="数量">
+            <button onclick="pickSearch('wm')">搜索</button>
+            <button class="warn" onclick="pickClear('wm')">清空</button>
+          </div>
+          <div class="plist" id="wmList"></div>
+          <textarea id="wmItems" style="display:none"></textarea>
         </div>
         <div class="row" style="margin-bottom:0"><button class="primary" onclick="saveSettings()">保存设置</button></div>
       </div>
@@ -642,8 +777,20 @@ th { color:#8a93a6; font-weight:500; }
         </div>
         <textarea id="mtContent" rows="3" placeholder="正文" style="width:100%"></textarea>
         <div class="row" style="margin-top:8px">
-          <textarea id="mtItems" rows="2" placeholder="附件：每行「物品ID 数量」" style="width:100%"></textarea>
-          <label class="tip" style="display:block;margin-top:6px"><input type="checkbox" id="skipChk"> 跳过物品校验（仅测试用，会发出配置表里不存在的 ID）</label>
+          <span class="tip">附件（点下方图标选择，可设数量）</span>
+          <label class="tip" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="skipChk" style="width:auto"> 跳过物品校验（仅测试用，会发出配置表里不存在的 ID）</label>
+        </div>
+        <div class="pick" id="pick-mt">
+          <div class="chips" id="mtChips"></div>
+          <div class="row" style="margin-bottom:0">
+            <select id="mtCat" onchange="pickSearch('mt')" style="width:132px"></select>
+            <input id="mtQ" placeholder="搜索物品 ID 或名称，如 125 / 祈愿石" style="flex:1" oninput="pickSearch('mt')">
+            <input id="mtNum" type="number" min="1" value="1" style="width:84px" title="数量">
+            <button onclick="pickSearch('mt')">搜索</button>
+            <button class="warn" onclick="pickClear('mt')">清空</button>
+          </div>
+          <div class="plist" id="mtList"></div>
+          <textarea id="mtItems" style="display:none"></textarea>
         </div>
         <div class="row" style="margin-bottom:0">
           <button class="primary" onclick="sendMail()">发送给选中玩家</button>
@@ -688,34 +835,120 @@ async function loadPlayers() {
        <span><span class="dot ${p.online?'on':''}"></span>${p.name || '(无名)'}</span>
        <span class="u">${p.uid}</span></div>`).join('') || '<div class="tip">没有匹配的玩家</div>';
 }
-let iqPage = 1;
+let iqPage = 1, iqCat = '', IQCATS = [];
 function pick(uid) {
   cur = players.find(p => p.uid === uid);
   document.getElementById('who').textContent = cur ? `已选择：${cur.name || '(无名)'} · UID ${cur.uid} · ${cur.online?'在线':'离线'}` : '未选择玩家';
   document.querySelectorAll('.p').forEach(el => el.classList.toggle('active', Number(el.dataset.uid) === uid));
   if (document.getElementById('page-mail').classList.contains('on')) { loadMailList(); }
 }
-async function searchItems(page) {
+async function loadItemCats() {
+  const d = await j('/api/items/cats');
+  if (!d.ok) { msg(d.error || '分类加载失败'); return; }
+  IQCATS = d.categories || [];
+  renderItemCats();
+  const opts = '<option value="">全部分类</option>' + IQCATS.map(c =>
+    `<option value="${escapeHtml(c.category)}">${escapeHtml(c.category)}（${c.count}）</option>`).join('');
+  ['wmCat', 'mtCat'].forEach(id => { const el = document.getElementById(id); if (el) el.innerHTML = opts; });
+}
+function renderItemCats() {
+  const total = IQCATS.reduce((n, c) => n + c.count, 0);
+  let html = `<div class="cat${iqCat === '' ? ' on' : ''}" data-cat=""><span>全部分类</span><span class="n">${total}</span></div>`;
+  html += IQCATS.map(c => `<div class="cat${iqCat === c.category ? ' on' : ''}${c.blocked ? ' bad' : ''}" data-cat="${escapeHtml(c.category)}"><span>${escapeHtml(c.category)}</span><span class="n">${c.count}</span></div>`).join('');
+  const box = document.getElementById('icats');
+  box.innerHTML = html;
+  box.querySelectorAll('.cat').forEach(el => { el.onclick = () => { iqCat = el.dataset.cat || ''; renderItemCats(); browseItems(1); }; });
+}
+function escapeHtml(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+async function browseItems(page) {
   if (page) { iqPage = page; } else { iqPage = 1; }
-  const d = await j('/api/items?q=' + encodeURIComponent(document.getElementById('iq').value || '')
+  const d = await j('/api/items/browse?category=' + encodeURIComponent(iqCat)
+    + '&q=' + encodeURIComponent(document.getElementById('iq').value || '')
     + '&page=' + iqPage + '&page_size=60');
   const tb = document.querySelector('#items tbody');
   if (!d.ok) { msg(d.error || '搜索失败'); return; }
   tb.innerHTML = d.items.map(it => `<tr onclick="fillItem(${it.id})">
-      <td>${it.id}</td><td>${it.name || ''}</td><td>${it.tag ?? ''}</td><td>${it.quality ?? ''}</td></tr>`).join('')
-    || '<tr><td colspan="4" class="tip">没有匹配物品</td></tr>';
-  let pg = document.getElementById('ipager');
-  if (!pg) {
-    pg = document.createElement('div');
-    pg.id = 'ipager';
-    pg.style.cssText = 'margin:6px 0;display:flex;gap:8px;align-items:center';
-    document.querySelector('#items').after(pg);
-  }
-  pg.innerHTML = '<button ' + (d.page <= 1 ? 'disabled' : '') + ' onclick="searchItems(' + (d.page - 1) + ')">上一页</button>'
+      <td>${it.id}</td><td>${it.icon_url ? `<img src="${it.icon_url}" loading="lazy" alt="" style="width:36px;height:36px;object-fit:contain;border-radius:6px;background:#151922;vertical-align:middle" onerror="this.style.visibility='hidden'">` : ''}</td><td>${it.name || ''}</td><td>${it.tag ?? ''}</td><td>${it.quality ?? ''}</td></tr>`).join('')
+    || '<tr><td colspan="5" class="tip">没有匹配物品</td></tr>';
+  const pg = document.getElementById('ipager');
+  pg.innerHTML = '<button ' + (d.page <= 1 ? 'disabled' : '') + ' onclick="browseItems(' + (d.page - 1) + ')">上一页</button>'
     + '<span>' + d.page + ' / ' + d.pages + ' 页（共 ' + d.total + ' 个）</span>'
-    + '<button ' + (d.page >= d.pages ? 'disabled' : '') + ' onclick="searchItems(' + (d.page + 1) + ')">下一页</button>';
+    + '<button ' + (d.page >= d.pages ? 'disabled' : '') + ' onclick="browseItems(' + (d.page + 1) + ')">下一页</button>'
+    + '<span class="tip">' + escapeHtml(d.category) + '</span>';
   msg('共 ' + d.total + ' 个物品，第 ' + d.page + '/' + d.pages + ' 页，本页 ' + d.items.length + ' 个');
 }
+let __iqT = null;
+document.getElementById('iq').oninput = function () {
+  clearTimeout(__iqT);
+  __iqT = setTimeout(function () { browseItems(1); }, 250);
+};
+const PICK = { wm: [], mt: [] };
+function pickRender(p) {
+  const box = document.getElementById(p + 'Chips');
+  if (!PICK[p].length) { box.innerHTML = '<span class="tip">还没有附件</span>'; return; }
+  box.innerHTML = PICK[p].map(function (x, i) {
+    return '<span class="chip">' + (x.icon ? '<img src="' + x.icon + '" alt="">' : '') +
+      '<span>' + (x.name || ('#' + x.id)) + '</span><b>×' + x.num + '</b>' +
+      '<button title="移除" onclick="pickDel(\\'' + p + '\\',' + i + ')">✕</button></span>';
+  }).join('');
+}
+function pickSync(p) {
+  document.getElementById(p + 'Items').value = PICK[p].map(function (x) { return x.id + ' ' + x.num; }).join('\\n');
+  pickRender(p);
+}
+function pickResolve(p) {
+  const ids = PICK[p].map(function (x) { return x.id; });
+  if (!ids.length) return;
+  fetch('/api/items?ids=' + ids.join(',') + '&page_size=200', { headers: H })
+    .then(function (r) { return r.json(); })
+    .then(function (d) {
+      if (!d.ok) return;
+      const m = {};
+      (d.items || []).forEach(function (it) { m[it.id] = it; });
+      PICK[p].forEach(function (x) {
+        const it = m[x.id];
+        if (it) { x.name = it.name || ''; x.icon = it.icon_url || ''; }
+      });
+      pickRender(p);
+    }).catch(function () {});
+}
+function pickParse(p) {
+  const raw = document.getElementById(p + 'Items').value || '';
+  PICK[p] = raw.split('\\n').map(function (line) {
+    const t = line.trim().split(/[ \t]+/);
+    if (!t[0]) return null;
+    const id = Number(t[0]);
+    if (!isFinite(id) || id <= 0) return null;
+    return { id: id, num: Math.max(1, Number(t[1] || 1) || 1), name: '', icon: '' };
+  }).filter(Boolean);
+  pickRender(p);
+  pickResolve(p);
+}
+async function pickSearch(p) {
+  const qEl = document.getElementById(p + 'Q');
+  const cEl = document.getElementById(p + 'Cat');
+  const q = qEl.value.trim();
+  const cat = cEl ? cEl.value : '';
+  const box = document.getElementById(p + 'List');
+  box.innerHTML = '<span class="tip" style="padding:6px">加载中…</span>';
+  const d = await j('/api/items/browse?category=' + encodeURIComponent(cat)
+    + '&q=' + encodeURIComponent(q) + '&page_size=60');
+  if (!d.ok) { box.innerHTML = '<span class="tip" style="padding:6px">' + (d.error || '搜索失败') + '</span>'; return; }
+  box.innerHTML = (d.items || []).map(function (it) {
+    return '<div class="pitem" onclick="pickAdd(\\'' + p + '\\',' + it.id + ')">' +
+      (it.icon_url ? '<img src="' + it.icon_url + '" loading="lazy" alt="">' : '<span style="width:30px;flex:0 0 auto"></span>') +
+      '<span class="n">' + (it.name || '(未命名)') + '<div class="i">#' + it.id + '</div></span></div>';
+  }).join('') || '<span class="tip" style="padding:6px">没有匹配物品</span>';
+}
+function pickAdd(p, id) {
+  const num = Math.max(1, Number(document.getElementById(p + 'Num').value || 1) || 1);
+  const hit = PICK[p].find(function (x) { return x.id === id; });
+  if (hit) hit.num += num; else PICK[p].push({ id: id, num: num, name: '', icon: '' });
+  pickSync(p);
+  pickResolve(p);
+}
+function pickDel(p, i) { PICK[p].splice(i, 1); pickSync(p); }
+function pickClear(p) { PICK[p] = []; pickSync(p); }
 function fillItem(id) { document.getElementById('iid').value = id; }
 async function giveOne() {
   if (!cur) return msg('先选玩家');
@@ -730,7 +963,7 @@ async function giveAll() {
   const d = await j('/api/give_all', {method:'POST', body: JSON.stringify({uid: cur.uid})});
   msg(d.ok ? `已执行 give ${cur.uid} all` : ('失败：' + (d.error || '')));
 }
-loadPlayers(); searchItems();
+loadPlayers(); (async function(){ await loadItemCats(); browseItems(1); pickRender('wm'); pickRender('mt'); pickSearch('wm'); pickSearch('mt'); })();
 async function loadSettings() {
   const d = await j('/api/settings');
   if (!d.ok) return;
@@ -740,6 +973,7 @@ async function loadSettings() {
   document.getElementById('wmTitle').value = w.title || '';
   document.getElementById('wmContent').value = w.content || '';
   document.getElementById('wmItems').value = w.items_text || '';
+  pickParse('wm');
 }
 async function saveSettings() {
   const body = {
@@ -955,6 +1189,74 @@ def _load_shop():
         _SHOP_INDEX, _SHOP_CATS = idx, cats
         logger.info("shop: %d categories, %d items", len(cats), sum(c["count"] for c in cats.values()))
         return _SHOP_INDEX, _SHOP_CATS
+
+
+_SHOP_CATS_ALL = None
+
+
+def _load_shop_all():
+    """含 _不可发放_* 在内的全部分类（后台发物品/选附件用）。"""
+    global _SHOP_CATS_ALL
+    if _SHOP_CATS_ALL is not None:
+        return _SHOP_CATS_ALL
+    idx, _ = _load_shop()
+    folder = _res_path("shop")
+    cats = {}
+    for entry in (idx.get("categories") or []):
+        name = str(entry.get("name") or "").strip()
+        fname = str(entry.get("file") or "").strip()
+        if not name or not fname:
+            continue
+        try:
+            with open(os.path.join(folder, fname), encoding="utf-8") as fp:
+                data = json.load(fp) or {}
+        except Exception as exc:            # noqa: BLE001
+            logger.warning("shop: load %s failed: %s", fname, exc)
+            continue
+        items = data.get("items") or []
+        cats[name] = {
+            "category": name,
+            "count": len(items),
+            "blocked": name.startswith("_不可发放_"),
+            "items": items,
+        }
+    with _SHOP_LOCK:
+        if _SHOP_CATS_ALL is None:
+            _SHOP_CATS_ALL = cats
+    return _SHOP_CATS_ALL
+
+
+_SHOP_FLAT_ALL = None
+
+
+def _shop_flat_all():
+    """全部分类摊平（含不可发放），带 icon_url，供 /api/items/browse 用。"""
+    global _SHOP_FLAT_ALL
+    if _SHOP_FLAT_ALL is not None:
+        return _SHOP_FLAT_ALL
+    cats = _load_shop_all()
+    rows = []
+    for name, c in cats.items():
+        for it in c["items"]:
+            iid = it.get("id")
+            rows.append({
+                "category": name,
+                "blocked": c["blocked"],
+                "id": iid,
+                "name": it.get("name") or "",
+                "desc": it.get("desc") or "",
+                "tag": it.get("tag"),
+                "quality": it.get("quality"),
+                "icon_url": _icon_url(iid) if iid is not None else None,
+            })
+    _size = {n: c["count"] for n, c in cats.items()}
+    rows.sort(key=lambda r: (1 if r["blocked"] else 0, -_size.get(r["category"], 0),
+                             r["category"], r["id"] if isinstance(r["id"], int) else 0))
+    with _SHOP_LOCK:
+        if _SHOP_FLAT_ALL is None:
+            _SHOP_FLAT_ALL = rows
+            logger.info("admin: 全量物品索引 %d 行（%d 个分类）", len(rows), len(cats))
+    return _SHOP_FLAT_ALL
 
 
 def _shop_currency_info() -> dict:
@@ -1334,13 +1636,15 @@ function loadItems(){
     if(j.ok===false){document.getElementById("items").innerHTML="<div class=\\"empty\\">"+h(j.error||"加载失败")+"</div>";return;}
     TOTAL=j.total||0;PAGES=j.pages||1;PAGE=j.page||1;
     var rows=(j.items||[]).filter(function(it){return !ONLYSET||(IP[it.id]!=null||IQ[it.id]!=null);});
-    var html="<table><thead><tr><th style=\\"width:76px\\">ID</th><th>名称</th>"
+    var html="<table><thead><tr><th style=\\"width:76px\\">ID</th><th style=\\"width:56px\\">图标</th><th>名称</th>"
       +"<th class=\\"r\\" style=\\"width:110px\\">生效单价</th><th class=\\"r\\" style=\\"width:88px\\">生效每份</th>"
       +"<th class=\\"r\\" style=\\"width:126px\\">单独单价</th><th class=\\"r\\" style=\\"width:126px\\">单独每份</th>"
       +"<th class=\\"c\\" style=\\"width:70px\\">上架</th><th style=\\"width:66px\\"></th></tr></thead><tbody>";
     for(var i=0;i<rows.length;i++){
       var it=rows[i],off=!!IOFF[it.id];
-      html+="<tr class=\\"it"+(off?" row-off":"")+"\\"><td>"+it.id+"</td><td>"+h(it.name)+"</td>"
+      html+="<tr class=\\"it"+(off?" row-off":"")+"\\"><td>"+it.id+"</td>"
+        +"<td>"+(it.icon_url?"<img src=\\""+h(it.icon_url)+"\\" loading=\\"lazy\\" alt=\\"\\" style=\\"width:32px;height:32px;object-fit:contain;border-radius:6px;background:#151922;vertical-align:middle\\" onerror=\\"this.style.visibility='hidden'\\">":"")+"</td>"
+        +"<td>"+h(it.name)+"</td>"
         +"<td class=\\"r\\">"+effPrice(SEL,it.id)+"</td><td class=\\"r\\">"+effQty(SEL,it.id)+"</td>"
         +"<td class=\\"r\\"><input type=\\"number\\" min=\\"0\\" data-id=\\""+it.id+"\\" data-k=\\"p\\" value=\\""+(IP[it.id]==null?"":IP[it.id])+"\\" placeholder=\\"—\\"></td>"
         +"<td class=\\"r\\"><input type=\\"number\\" min=\\"1\\" data-id=\\""+it.id+"\\" data-k=\\"q\\" value=\\""+(IQ[it.id]==null?"":IQ[it.id])+"\\" placeholder=\\"—\\"></td>"
@@ -1516,6 +1820,7 @@ def _shop_flat():
                     "tag": it.get("tag"),
                     "quality": it.get("quality"),
                     "icon": it.get("icon"),
+                    "icon_url": _icon_url(iid) if iid is not None else None,
                     "has_icon": _icon_exists(name, iid) if iid is not None else False,
                 })
         _SHOP_FLAT = rows

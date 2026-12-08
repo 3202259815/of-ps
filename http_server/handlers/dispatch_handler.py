@@ -4,8 +4,8 @@ from http_server.client_versions import resource_info
 
 class DispatchHandler:
     @staticmethod
-    def hot_update(params=None):
-        resources = resource_info(params)
+    def hot_update(params=None, host_header=None):
+        resources = resource_info(params, host_header)
         return {
             "status": True, "message": "success",
             "hotOssUrl": resources["hotOssUrl"], "currentVersion": resources["currentVersion"],

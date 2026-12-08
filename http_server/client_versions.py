@@ -52,16 +52,30 @@ def _host_of(url):
         return ""
 
 
-def _public_cdn(url):
+def _host_part(host_header):
+    """`dsp-prod-of.inutan.com:18881` / `[::1]:18881` -> 主机名。"""
+    host = (host_header or "").strip()
+    if not host:
+        return ""
+    if host.startswith("["):
+        end = host.find("]")
+        return host[1:end] if end > 0 else ""
+    return host.rsplit(":", 1)[0] if ":" in host else host
+
+
+def _public_cdn(url, host_header=None):
     """配置里写的是本机地址时替换成对外地址。
 
     本地调试时 client_versions.json 里存的是 http://127.0.0.1:21000/Resources，
     这个值一旦被带到公网服务器，客户端会去连它自己的 127.0.0.1，表现为
-    「配置信息获取失败」。所以下发前把回环地址换成 RES_URL / PUBLIC_IP。
+    「配置信息获取失败」。所以下发前按优先级换掉：
+    RES_URL（公网）> PUBLIC_IP > 客户端访问 dispatch 时的 Host。
     """
     host = _host_of(url)
     if host and host not in _LOOPBACK_HOSTS:
         return url
+
+    port = getattr(Config, "HTTP_PORT", 25565)
 
     res_url = (getattr(Config, "RES_URL", "") or "").strip()
     if res_url and _host_of(res_url) not in _LOOPBACK_HOSTS:
@@ -69,11 +83,16 @@ def _public_cdn(url):
 
     public_ip = (getattr(Config, "GAME_SERVER_GADGET_IP", "") or "").strip()
     if public_ip and public_ip not in _LOOPBACK_HOSTS + ("::", "*"):
-        return "http://%s:%s/Resources" % (public_ip, getattr(Config, "HTTP_PORT", 25565))
+        return "http://%s:%s/Resources" % (public_ip, port)
+
+    # 最后兜底：用客户端访问 dispatch 时用的域名（反向代理场景常见）
+    echo = _host_part(host_header)
+    if echo and echo.lower() not in _LOOPBACK_HOSTS:
+        return "http://%s:%s/Resources" % (echo, port)
     return url
 
 
-def resource_info(params=None):
+def resource_info(params=None, host_header=None):
     params = params or {}
     data = _load(str(Config.CLIENT_VERSIONS_PATH))
     platform = params.get("os", "").lower()
@@ -97,6 +116,6 @@ def resource_info(params=None):
         raise HTTPException(status_code=400, detail="Invalid client resource version")
     return {
         "currentVersion": selected,
-        "hotOssUrl": _public_cdn(profile.get("hotOssUrl") or Config.RES_URL),
+        "hotOssUrl": _public_cdn(profile.get("hotOssUrl") or Config.RES_URL, host_header),
         "server": profile.get("server", "cn_prod_main"),
     }

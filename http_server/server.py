@@ -103,7 +103,9 @@ async def sdk_check_login(request: Request):
 
 @app.post("/dispatch/client_hot_update")
 async def route_client_hot_update(request: Request):
-    return JSONResponse(DispatchHandler.hot_update(await request_params(request)))
+    return JSONResponse(
+        DispatchHandler.hot_update(await request_params(request), request.headers.get("host"))
+    )
 
 
 @app.get("/Resources/{version:path}/{filename:path}")

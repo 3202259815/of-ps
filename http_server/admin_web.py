@@ -1874,6 +1874,10 @@ async def api_shop_items(category: str = "", q: str = "", page: int = 1, page_si
         row["own_price"] = ip.get(iid)
         row["own_qty"] = iq.get(iid)
         row["off"] = 1 if (r["category"] in cats_off or iid in items_off) else 0
+        try:
+            row["once"] = 1 if int(r.get("tag") or 0) == 7 else 0   # 角色卡：唯一，只能兑换一次
+        except Exception:            # noqa: BLE001
+            row["once"] = 0
         items.append(row)
 
     return JSONResponse({
@@ -1912,6 +1916,7 @@ td.d{color:#94a0b0;max-width:560px}
 .buy{background:#2f6fed;color:#fff;border:0;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:12px;white-space:nowrap}
 .buy:active{background:#255ecb}
 td.act{white-space:nowrap}
+span.once{display:inline-block;margin-right:6px;padding:2px 7px;border-radius:9px;background:#fff3d6;color:#a06a1a;font-size:11px;font-weight:700}
 td.d{min-width:200px}
 input.qty{width:46px;margin-right:5px;background:#0f1116;color:#e6e6e6;border:1px solid #2a2f3a;border-radius:6px;padding:4px 4px;text-align:center;font-size:12px}
 th.r,td.p,td.q{text-align:right;padding-right:14px}
@@ -1951,14 +1956,17 @@ function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(m){return
 async function boot(){
  const r=await fetch('/api/shop');const m=await r.json();
 
- const box=document.getElementById('cats');
+ const box=document.getElementById('cats');box.innerHTML='';
  const a=document.createElement('div');a.className='c on';a.textContent='全部（'+m.total_items+'）';
  a.onclick=function(){pick('全部',a);};box.appendChild(a);
+ const want=(new URLSearchParams(location.search).get('cat')||'').trim();
+ let hit=null;
  (m.categories||[]).forEach(function(c){
   const d=document.createElement('div');d.className='c';d.textContent=c.category+'（'+c.count+'）';
   d.onclick=function(){pick(c.category,d);};box.appendChild(d);
+  if(want&&c.category===want){hit=d;}
  });
- go(1);
+ if(hit){pick(want,hit);}else{go(1);}
 }
 function pick(n,el){
  CUR=n;
@@ -1984,7 +1992,7 @@ async function go(p){
   const tr=document.createElement('tr');
   tr.innerHTML='<td>'+it.id+'</td><td><img class="ico" loading="lazy" src="/shop_image/'+encodeURIComponent(it.category||'_未分类')+'/'+it.id+'.webp" data-none="/shop_image/'+encodeURIComponent(it.category||'_未分类')+'/'+it.id+'.png" alt="'+(it.icon==null?'':it.icon)+'" onerror="var d=this.dataset;if(!d.f&amp;&amp;d.none){d.f=1;this.src=d.none}else{this.onerror=null;this.src=&quot;/shop_image/_none.png&quot;}"></td><td>'+esc(it.name)+'</td>'
    +'<td class="d">'+esc(it.desc)+'</td><td class="tip">'+(it.quality==null?'':it.quality)+'</td><td class="p">'+it.price+'</td><td class="q">'+(it.qty||1)+' 个</td>'
-    +'<td class="act"><input class="qty" type="number" min="1" max="50" step="1" value="1" data-price="'+it.price+'" data-qty="'+(it.qty||1)+'" title="份数"><button class="buy" data-id="'+it.id+'" onclick="buy(this)">兑换</button></td>';
+    +'<td class="act">'+(it.once?'<span class="once">限1次</span>':'<input class="qty" type="number" min="1" max="50" step="1" value="1" data-price="'+it.price+'" data-qty="'+(it.qty||1)+'" title="份数">')+'<button class="buy" data-id="'+it.id+'" data-once="'+(it.once?1:0)+'" onclick="buy(this)">兑换</button></td>';
   frag.appendChild(tr);
  });
  tb.appendChild(frag);
@@ -2018,6 +2026,11 @@ function _legacyCopy(t){
 function buy(btn){
  var td=btn.parentNode,inp=td.querySelector('.qty');
  var id=btn.getAttribute('data-id');
+ if(btn.getAttribute('data-once')==='1'){
+  var cmd0='兑换 '+id;
+  copyText(cmd0).then(function(){toast('已复制：'+cmd0+'（角色为唯一道具，同一角色只能兑换一次）—— 粘贴到「签到助手」发送');});
+  return;
+ }
  var n=Math.max(1,Math.min(50,parseInt(inp&&inp.value||'1',10)||1));
  if(inp)inp.value=n;
  var per=parseInt(inp&&inp.getAttribute('data-qty')||'1',10)||1;

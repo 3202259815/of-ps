@@ -21,7 +21,10 @@ import time
 
 from network.msg_id import MsgId
 from proto.net_pb2 import (
+    Character,
     ItemDetail,
+    MailBriefData,
+    MailContentType,
     PackNotice,
     ReceiveMailNotice,
     StatusCode,
@@ -211,6 +214,114 @@ def _count_arg(s):
         return None, unit
 
 
+def _notify_mail(session, name, price):
+    """角色是直接发放的（走不了附件），但照旧发一封「已到账」通知邮件，无附件。"""
+    def _write(player_id):
+        row = db.db.execute(
+            "SELECT MAX(mail_id) FROM mail WHERE player_id=?", (player_id,)
+        ).fetchone()
+        mid = (row[0] or 0) + 1
+        mail = MailBriefData(
+            mail_id=mid,
+            model_id=MAIL_MODEL,
+            send_time=int(time.time()),
+            overdue_day=0,
+            content_type=MailContentType.MailContentType_TEXT,
+            sender="签到助手",
+            title="商店兑换成功",
+            content=(
+                "你在商店兑换了角色「%s」，花费 %d %s。\n"
+                "角色已直接发放到你的角色列表，不需要在本邮件里领取。"
+                % (name, price, _cur())
+            ),
+        )
+        db.set_mail(player_id, mid, mail.SerializeToString())
+        return mail
+
+    mail = db.db.run(_write, session.player_id)
+    notice = ReceiveMailNotice(status=StatusCode.StatusCode_OK)
+    notice.mail.CopyFrom(mail)
+    session.send(MsgId.ReceiveMailNotice, notice, 0)
+
+
+def _owns_character(player_id, char_id):
+    """玩家角色列表里是否已有该角色（角色唯一，不能重复拥有）。"""
+    try:
+        for blob in db.get_characters(player_id):
+            c = Character()
+            c.ParseFromString(blob)
+            if c.character_id == char_id:
+                return True
+    except Exception:
+        logger.exception("bot_shop: 检查角色拥有失败 player=%s char=%s", player_id, char_id)
+    return False
+
+
+def _buy_character(session, cat, item_id, name):
+    """角色类商品：唯一、不可叠加、不能用邮件发放（邮件领取会丢 character 块），
+    直接走 item_mgr.grant_items 发到角色列表。"""
+    from utils import runtime_settings
+
+    price = int(runtime_settings.shop_price_for(cat, item_id))
+    if _owns_character(session.player_id, item_id):
+        return "你已经拥有角色「%s」了，同一角色只能兑换一次。" % name
+    cur_id = _currency_id()
+    bal = _balance(session.player_id)
+    if bal < price:
+        return "「%s」需要 %d %s，你只有 %d，还差 %d。" % (
+            name, price, _cur(), bal, price - bal,
+        )
+    pack = PackNotice(status=StatusCode.StatusCode_OK)
+    try:
+        ok = item_mgr.consume_items(
+            session.player_id, [(cur_id, price)], pack_notice=pack, session=session
+        )
+    except Exception:
+        logger.exception("bot_shop: 角色扣费异常 player=%s item=%s", session.player_id, item_id)
+        return "兑换失败：扣费出错了，请稍后再试。"
+    if not ok:
+        return "兑换失败：%s不足（需要 %d，你只有 %d）。" % (
+            _cur(), price, _balance(session.player_id),
+        )
+    try:
+        session.send(MsgId.PackNotice, pack, 0)
+    except Exception:
+        logger.exception("bot_shop: 发扣费包失败 player=%s", session.player_id)
+    grant_pack = PackNotice(status=StatusCode.StatusCode_OK)
+    try:
+        item_mgr.grant_items(
+            session.player_id, [(item_id, 1)], pack_notice=grant_pack, session=session
+        )
+        session.send(MsgId.PackNotice, grant_pack, 0)
+    except Exception:
+        logger.exception("bot_shop: 角色发放失败 player=%s item=%s", session.player_id, item_id)
+        try:
+            back = PackNotice(status=StatusCode.StatusCode_OK)
+            item_mgr.grant_items(
+                session.player_id, [(cur_id, price)], pack_notice=back, session=session
+            )
+            session.send(MsgId.PackNotice, back, 0)
+        except Exception:
+            logger.exception("bot_shop: 角色退款失败 player=%s item=%s", session.player_id, item_id)
+        return "兑换失败：发放角色出错了，%s 已退回。" % _cur()
+    left = _balance(session.player_id)
+    try:
+        _notify_mail(session, name, price)
+    except Exception:
+        logger.exception(
+            "bot_shop: 角色兑换通知邮件失败 player=%s item=%s", session.player_id, item_id
+        )
+    _plog("player=%s CHAR item=%s cat=%s cost=%s left=%s" % (
+        session.player_id, item_id, cat, price, left))
+    logger.info(
+        "bot_shop: player=%s 兑换角色 %s(%s) 花费 %s %s，余额 %s，已直接发放",
+        session.player_id, item_id, name, price, _cur(), left,
+    )
+    return "兑换成功！\n角色「%s」已直接发放到角色列表（不用去邮箱领取）。\n花费 %d %s，余额 %d %s。" % (
+        name, price, _cur(), left, _cur(),
+    )
+
+
 def _buy(session, arg, num_arg):
     item_id = _parse_int(arg)
     if not item_id:
@@ -226,6 +337,9 @@ def _buy(session, arg, num_arg):
     if not _rs.cat_on(cat) or not _rs.item_on(cat, item_id):
         return "「%s」已下架，暂时无法兑换。" % ((it.get("name") or "").strip() or item_id)
     name = (it.get("name") or "").strip() or str(item_id)
+    # 角色类商品单独走一条路：唯一、不可叠加、直接入角色列表而不是发邮件
+    if item_mgr._is_character_item(item_id):
+        return _buy_character(session, cat, item_id, name)
     from utils import runtime_settings
     price = int(runtime_settings.shop_price_for(cat, item_id))
     per = max(1, int(runtime_settings.shop_qty_for(cat, item_id)))
